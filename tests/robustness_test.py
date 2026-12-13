@@ -7,6 +7,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from raw2film import utils
@@ -60,6 +61,35 @@ def test_noise_reduction_from_two_threads_does_not_abort():
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("ok")
+
+
+class _Database:
+    """A lensfun database that knows the camera but not the lens."""
+
+    def find_cameras(self, make, model, loose_search=True):
+        return [SimpleNamespace(maker=make, model=model)]
+
+    def find_lenses(self, cam, make, model, loose_search=True):
+        return []
+
+
+@pytest.mark.component
+def test_unknown_lens_is_none():
+    """A lens lensfun does not know comes back as None, not as an empty list."""
+    metadata = {"EXIF:Make": "NIKON CORPORATION", "EXIF:Model": "NIKON D700", "EXIF:LensModel": "?"}
+    cam, lens = utils.find_data(metadata, _Database())
+    assert cam.model == "NIKON D700"
+    assert lens is None
+
+
+@pytest.mark.component
+def test_black_and_white_density_limit_fills_all_channels():
+    """Black-and-white stocks (one density limit) upload like colour stocks (three)."""
+    from raw2film.gpu_processor import density_limits
+
+    assert density_limits(np.array([2.1])).tolist() == pytest.approx([2.1, 2.1, 2.1])
+    assert density_limits(2.1).tolist() == pytest.approx([2.1, 2.1, 2.1])
+    assert density_limits([1.0, 2.0, 3.0]).tolist() == [1.0, 2.0, 3.0]
 
 
 @pytest.mark.component
@@ -116,23 +146,3 @@ def test_library_functions_from_two_threads_do_not_abort():
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("ok")
-
-
-
-class _Database:
-    """A lensfun database that knows the camera but not the lens."""
-
-    def find_cameras(self, make, model, loose_search=True):
-        return [SimpleNamespace(maker=make, model=model)]
-
-    def find_lenses(self, cam, make, model, loose_search=True):
-        return []
-
-
-@pytest.mark.component
-def test_unknown_lens_is_none():
-    """A lens lensfun does not know comes back as None, not as an empty list."""
-    metadata = {"EXIF:Make": "NIKON CORPORATION", "EXIF:Model": "NIKON D700", "EXIF:LensModel": "?"}
-    cam, lens = utils.find_data(metadata, _Database())
-    assert cam.model == "NIKON D700"
-    assert lens is None

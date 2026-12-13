@@ -78,6 +78,14 @@ class GpuTexture:
         )
 
 
+def density_limits(d_max) -> np.ndarray:
+    """Return a film's maximum density per channel (float32, 3 values).
+
+    Black-and-white stocks have a single limit, used for all three channels.
+    """
+    return np.broadcast_to(np.asarray(d_max, dtype=np.float32).ravel(), (3,))
+
+
 class GpuProcessor:
     """The main GPU processing implementation."""
 
@@ -387,7 +395,7 @@ class GpuProcessor:
     ):
         """Upload the dye-inhibition matrix and film density limits."""
         matrix_f32 = matrix.astype(np.float32, copy=False)
-        d_max_f32 = np.asarray(d_max, dtype=np.float32).reshape(3)
+        d_max_f32 = density_limits(d_max)
         matrix_data = struct.pack(
             "fffIfffIfffIfffI",
             matrix_f32[0, 0],
