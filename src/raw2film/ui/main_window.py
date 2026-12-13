@@ -248,6 +248,7 @@ class MainWindow(
 
         self.gpu_processor = GpuProcessor(self.cameras, self.lenses)
         self.cpu_processor = CpuProcessor(self.cameras, self.lenses)
+        self.apply_preview_background()
 
         self.image_params = {}
         self.profile_params = {}

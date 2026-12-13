@@ -2,16 +2,16 @@
 
 import contextlib
 import math
+from dataclasses import replace
 
 import cv2 as cv
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
-from PySide6.QtGui import QInputDevice
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
+from PySide6.QtGui import QAction, QActionGroup, QInputDevice
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QWidget
 from spectral_film_lut.ui.widgets.controls import AnimatedButton, CoreGradientSlider
 
 from raw2film.view import (
-    FIT,
     MAX_ZOOM_PERCENT,
     View,
     clamp_view,
@@ -30,6 +30,18 @@ SLIDER_STEPS = 1000
 SETTLE_MS = 250
 """Wait this long after the last zoom change before rendering sharper detail."""
 
+PREVIEW_MARGIN = 20
+"""Space (logical pixels) kept free around the photo at "fit"."""
+
+PREVIEW_BACKGROUNDS = {
+    "White": (255, 255, 255),
+    "Light grey": (176, 176, 176),
+    "Dark grey": (39, 39, 39),
+    "Black": (0, 0, 0),
+}
+"""Colours offered around the photo; "Dark grey" is the window's own colour."""
+DEFAULT_BACKGROUND = "Dark grey"
+
 
 class ViewZoomMixin:
     """Main-window methods for zooming and panning the preview."""
@@ -38,7 +50,7 @@ class ViewZoomMixin:
 
     def _create_zoom_bar(self) -> QWidget:
         """Build the bar under the preview and set up the view state."""
-        self.view = FIT
+        self.view = self._fit_view()
         self._view_geometry = None
         self._rendered_processing_zoom = 1.0
         self._view_redraw_pending = False
@@ -98,6 +110,10 @@ class ViewZoomMixin:
         ratio = self.image.devicePixelRatioF()
         return point.x() * ratio, point.y() * ratio
 
+    def _fit_view(self) -> View:
+        """Return the "fit" view of the preview, with its margin in physical pixels."""
+        return View(margin=PREVIEW_MARGIN * self.image.devicePixelRatioF())
+
     def _content(self):
         if self._view_geometry is None:
             return None
@@ -109,7 +125,7 @@ class ViewZoomMixin:
         if geometry is None or not geometry.get("source"):
             return None
         dst_w, dst_h = self._dst_size()
-        fit_w, _ = fit_size(*geometry["content"], dst_w, dst_h)
+        fit_w, _ = fit_size(*geometry["content"], dst_w, dst_h, self._fit_view().margin)
         return fit_w * geometry["image_fraction"] / geometry["source"][0]
 
     def max_view_zoom(self) -> float:
@@ -141,8 +157,9 @@ class ViewZoomMixin:
     def set_view(self, view: View):
         """Apply a new view: clamp it, redraw the preview and update the bar."""
         content = self._content()
+        view = replace(view, margin=self._fit_view().margin)
         if content is None:
-            view = FIT
+            view = self._fit_view()
         else:
             view = clamp_view(view, *content, *self._dst_size(), self.max_view_zoom())
         if view == self.view:
@@ -167,7 +184,7 @@ class ViewZoomMixin:
 
     def zoom_to_fit(self):
         """Show the whole image."""
-        self.set_view(FIT)
+        self.set_view(self._fit_view())
 
     def zoom_to_actual_pixels(self, anchor=None):
         """Show the photo at 100%: one photo pixel per screen pixel."""
@@ -177,7 +194,7 @@ class ViewZoomMixin:
 
     def reset_view(self, *_args):
         """Go back to "fit" without redrawing (a new image is about to be drawn)."""
-        self.view = FIT
+        self.view = self._fit_view()
         self._update_cursor()
         self.view_changed.emit()
 
@@ -186,6 +203,9 @@ class ViewZoomMixin:
     def handle_view_event(self, event) -> bool:
         """Handle zoom and pan input on the preview. Returns True when consumed."""
         kind = event.type()
+        if kind == QEvent.Type.ContextMenu:
+            self.show_background_menu(event.globalPos())
+            return True
         if kind == QEvent.Type.NativeGesture:
             return self._native_gesture(event)
         if kind == QEvent.Type.Wheel:
@@ -299,6 +319,52 @@ class ViewZoomMixin:
         else:
             self.zoom_label.setText(f"{percent:.0f}%")
 
+    # --- background ----------------------------------------------------------
+
+    def _create_background_actions(self) -> QActionGroup:
+        """One checkable action per background colour, shared by both menus."""
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        current = self.preview_background_name()
+        for name in PREVIEW_BACKGROUNDS:
+            action = QAction(name, self, checkable=True)
+            action.setChecked(name == current)
+            action.triggered.connect(lambda _checked, n=name: self.set_preview_background(n))
+            group.addAction(action)
+        self.background_actions = group
+        return group
+
+    def preview_background_name(self) -> str:
+        """Return the chosen background colour's name (saved between sessions)."""
+        name = self.settings.value("preview_background", DEFAULT_BACKGROUND)
+        return name if name in PREVIEW_BACKGROUNDS else DEFAULT_BACKGROUND
+
+    def preview_background_rgb(self) -> tuple[int, int, int]:
+        """Return the chosen background colour as 0..255 RGB."""
+        return PREVIEW_BACKGROUNDS[self.preview_background_name()]
+
+    def apply_preview_background(self):
+        """Hand the background colour to the renderers."""
+        rgb = self.preview_background_rgb()
+        if hasattr(self, "gpu_processor"):
+            self.gpu_processor.preview_background = (*(c / 255 for c in rgb), 1.0)
+
+    def set_preview_background(self, name: str):
+        """Change the colour around the photo and redraw."""
+        self.settings.setValue("preview_background", name)
+        for action in self.background_actions.actions():
+            action.setChecked(action.text() == name)
+        self.apply_preview_background()
+        self.request_view_redraw()
+
+    def show_background_menu(self, global_pos):
+        """Secondary click on the preview: pick the background colour."""
+        menu = QMenu(self)
+        menu.addSection("Background")
+        for action in self.background_actions.actions():
+            menu.addAction(action)
+        menu.exec(global_pos)
+
     # --- drawing -------------------------------------------------------------
 
     def request_view_redraw(self):
@@ -353,6 +419,6 @@ class ViewZoomMixin:
             (int(full_width), int(full_height)),
             flags=cv.INTER_LINEAR,
             borderMode=cv.BORDER_CONSTANT,
-            borderValue=(0, 0, 0, 0),
+            borderValue=(*self.preview_background_rgb(), 255),
         )
         self.image_context.set_bitmap(np.ascontiguousarray(canvas))

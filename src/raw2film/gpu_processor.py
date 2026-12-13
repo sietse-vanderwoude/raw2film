@@ -238,6 +238,8 @@ class GpuProcessor:
         """Size (width, height) of the cropped photo at the raw file's full resolution."""
         self._preview_snapshot = None
         """Last preview result and its geometry, to redraw it with another view."""
+        self.preview_background = None
+        """RGBA (0..1) around the photo in the preview; None: transparent."""
 
         self.lut_1d_sampler = self.device.create_sampler(
             mag_filter=wgpu.FilterMode.linear,
@@ -1552,11 +1554,14 @@ class GpuProcessor:
             "canvas_color": self.canvas_color,
         }
 
-    def _bind_copy_to_dst(self, src_texture, dst_texture, view: View = FIT, geometry=None):
+    def _bind_copy_to_dst(
+        self, src_texture, dst_texture, view: View = FIT, geometry=None, background=None
+    ):
         """Bind the pass that scales the result into the destination.
 
         ``view`` zooms and pans the preview; it must stay ``FIT`` for exports.
-        ``geometry`` defaults to the current image's.
+        ``geometry`` defaults to the current image's. ``background`` (RGBA,
+        0..1) fills the area around the content; None leaves it transparent.
         """
         geometry = geometry or self._preview_geometry()
         canvas_resolution = geometry["canvas_resolution"]
@@ -1624,8 +1629,9 @@ class GpuProcessor:
         scale_x = 1.0 / render_w
         scale_y = 1.0 / render_h
 
+        background = background if background is not None else (0.0, 0.0, 0.0, 0.0)
         transform_data = struct.pack(
-            "ffffffffffff",
+            "ffffffffffffffff",
             scale_x,
             scale_y,
             offset_x,
@@ -1638,6 +1644,7 @@ class GpuProcessor:
             c_g,
             c_b,
             0.0,
+            *background,
         )
 
         uniform_buffer = self.device.create_buffer_with_data(
@@ -1677,7 +1684,9 @@ class GpuProcessor:
         if snapshot is None:
             return False
         texture, geometry = snapshot
-        binding, dst_size = self._bind_copy_to_dst(texture, dst_texture, view, geometry)
+        binding, dst_size = self._bind_copy_to_dst(
+            texture, dst_texture, view, geometry, self.preview_background
+        )
         self._dispatch(self.pipeline_copy_to_int, binding, dst_size, wg_size=(16, 16))
         return True
 
@@ -2154,15 +2163,18 @@ class GpuProcessor:
         # Blit & Readback Target Output Selection
         if dst_texture is not None:
             view = self.preview_view
+            background = self.preview_background
             self._preview_snapshot = (ping_pong_tex[idx].texture, self._preview_geometry())
         else:
             # Exports reuse the work textures, so the last preview can't be redrawn.
             view = FIT
+            background = None
             self._preview_snapshot = None
         binding, dst_size = self._bind_copy_to_dst(
             ping_pong_tex[idx].texture,
             dst_texture if dst_texture else self.tex_int_out.texture,
             view,
+            background=background,
         )
         self._dispatch(
             self.pipeline_copy_to_int,

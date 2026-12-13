@@ -5,7 +5,8 @@ Processing, the histogram and exports never see it.
 
 Coordinates: ``zoom`` is relative to "fit" (1.0 shows the whole image), and
 ``center_x``/``center_y`` are the point of the content, as fractions of its
-width and height, that sits in the middle of the window.
+width and height, that sits in the middle of the window. ``margin`` keeps that
+many window pixels free around the content at "fit" (0 for exports).
 """
 
 import math
@@ -22,6 +23,7 @@ class View:
     zoom: float = 1.0
     center_x: float = 0.5
     center_y: float = 0.5
+    margin: float = 0.0
 
     @property
     def is_fit(self) -> bool:
@@ -40,8 +42,13 @@ def content_size(canvas_resolution, output_resolution, pipeline_resolution):
     raise ValueError("no content size available")
 
 
-def fit_size(content_w, content_h, dst_w, dst_h) -> tuple[float, float]:
-    """Size of the content when it is fitted, letterboxed, into the window."""
+def fit_size(content_w, content_h, dst_w, dst_h, margin=0.0) -> tuple[float, float]:
+    """Size of the content when it is fitted, letterboxed, into the window.
+
+    ``margin`` window pixels stay free on every side.
+    """
+    dst_w = max(1.0, dst_w - 2 * margin)
+    dst_h = max(1.0, dst_h - 2 * margin)
     content_aspect = content_w / content_h
     if content_aspect > dst_w / dst_h:
         return float(dst_w), dst_w / content_aspect
@@ -50,7 +57,7 @@ def fit_size(content_w, content_h, dst_w, dst_h) -> tuple[float, float]:
 
 def view_rect(view: View, content_w, content_h, dst_w, dst_h):
     """Return (x, y, width, height) of the content in window pixels for a view."""
-    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h)
+    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h, view.margin)
     width, height = fit_w * view.zoom, fit_h * view.zoom
     return dst_w / 2 - view.center_x * width, dst_h / 2 - view.center_y * height, width, height
 
@@ -67,11 +74,12 @@ def clamp_view(view: View, content_w, content_h, dst_w, dst_h, max_zoom=None) ->
     zoom = max(1.0, view.zoom)
     if max_zoom is not None:
         zoom = min(zoom, max(1.0, max_zoom))
-    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h)
+    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h, view.margin)
     return View(
         zoom,
         _clamp_axis(view.center_x, fit_w * zoom, dst_w),
         _clamp_axis(view.center_y, fit_h * zoom, dst_h),
+        view.margin,
     )
 
 
@@ -85,10 +93,10 @@ def zoom_at(
     new_zoom = max(1.0, new_zoom)
     if max_zoom is not None:
         new_zoom = min(new_zoom, max(1.0, max_zoom))
-    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h)
+    fit_w, fit_h = fit_size(content_w, content_h, dst_w, dst_h, view.margin)
     new_w, new_h = fit_w * new_zoom, fit_h * new_zoom
     new_x, new_y = anchor_x - u * new_w, anchor_y - v * new_h
-    moved = View(new_zoom, (dst_w / 2 - new_x) / new_w, (dst_h / 2 - new_y) / new_h)
+    moved = View(new_zoom, (dst_w / 2 - new_x) / new_w, (dst_h / 2 - new_y) / new_h, view.margin)
     return clamp_view(moved, content_w, content_h, dst_w, dst_h, max_zoom)
 
 

@@ -265,6 +265,9 @@ class WindowLayoutMixin:
         self.zoom_100_action.setShortcut(QKeySequence("Ctrl+1"))
         self.zoom_100_action.triggered.connect(lambda: self.zoom_to_actual_pixels())
         view_menu.addAction(self.zoom_100_action)
+        background_menu = view_menu.addMenu("Background")
+        for action in self._create_background_actions().actions():
+            background_menu.addAction(action)
 
         self.full_preview = QAction("Full preview", self)
         self.full_preview.setShortcut(QKeySequence("Ctrl+Shift+F"))

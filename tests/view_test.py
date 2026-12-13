@@ -1,5 +1,7 @@
 """Tests for the preview zoom and pan geometry."""
 
+from dataclasses import replace
+
 import pytest
 
 from raw2film.view import (
@@ -96,3 +98,22 @@ def test_content_size_prefers_canvas():
     assert content_size((400, 300), (200, 100), (50, 25)) == (400, 300)
     assert content_size(None, (200, 100), (50, 25)) == (200, 100)
     assert content_size(None, None, (50, 25)) == (50, 25)
+
+
+def test_margin_keeps_space_around_the_fitted_content():
+    """At fit, the content stays ``margin`` pixels away from the window edges."""
+    x, y, width, height = view_rect(View(margin=20), 3000, 2000, 1000, 600)
+    assert y == pytest.approx(20)
+    assert height == pytest.approx(560)
+    assert x > 20
+    assert width == pytest.approx(840)
+
+
+def test_margin_survives_zoom_and_pan():
+    """Zooming and panning keep the view's margin, so fit stays inset."""
+    view = zoom_at(View(margin=20), 3.0, 500, 300, 3000, 2000, 1000, 600)
+    assert view.margin == 20
+    view = pan(view, 50, 0, 3000, 2000, 1000, 600)
+    assert view.margin == 20
+    back = clamp_view(replace(view, zoom=1.0), 3000, 2000, 1000, 600)
+    assert view_rect(back, 3000, 2000, 1000, 600)[1] == pytest.approx(20)
