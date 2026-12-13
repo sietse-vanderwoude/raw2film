@@ -552,7 +552,10 @@ def xyY_to_XYZ(image: np.ndarray, eps: float = 1e-8):
 
 @njit
 def chroma_nr_filter(image: np.ndarray, size: int = 0):
-    """Reduce chroma noise by blurring only color channels."""
+    """Reduce chroma noise by blurring only color channels.
+
+    Unused. It runs parallel code, so call it under raw2film.parallel.LOCK.
+    """
     image = XYZ_to_xyY(image)
     size = int(size) * 2 + 1
     sigma = 0.3 * ((size - 1) * 0.5 - 1) + 0.8

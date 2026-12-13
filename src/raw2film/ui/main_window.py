@@ -34,7 +34,7 @@ from spectral_film_lut.ui.widgets.controls import (
     AboutDialog,
 )
 
-from raw2film import R2F_BASE_DIR, __version__
+from raw2film import R2F_BASE_DIR, __version__, parallel
 from raw2film.cpu_processor import CpuProcessor
 from raw2film.gpu_processor import GpuProcessor
 from raw2film.gui_objects import (
@@ -248,6 +248,9 @@ class MainWindow(
         self.srgb_profile = ImageCms.createProfile("sRGB")
         self.icc_bpc = False
 
+        # Everything is imported by now: catch any late import of the library's
+        # parallel functions (see raw2film.parallel).
+        parallel.serialize_library()
         self.gpu_processor = GpuProcessor(self.cameras, self.lenses)
         self.cpu_processor = CpuProcessor(self.cameras, self.lenses)
         self.apply_preview_background()

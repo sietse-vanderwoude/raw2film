@@ -19,6 +19,8 @@ for full size) keeps the reach in the photo the same at either.
 import numpy as np
 from numba import njit, prange
 
+from raw2film.parallel import one_at_a_time
+
 B3 = np.array([1 / 16, 1 / 4, 3 / 8, 1 / 4, 1 / 16], dtype=np.float32)
 """B3-spline smoothing kernel of the à trous transform."""
 
@@ -222,8 +224,12 @@ def _noise_floor_fade(y, a, b, strength):
     return (y2 / (y2 + floor2 + 1e-20)).astype(np.float32)
 
 
+@one_at_a_time
 def denoise(image: np.ndarray, luma: float = 0.0, chroma: float = 0.0, scale: int = 1):
-    """Reduce luminance and colour noise of a linear XYZ image (strengths 0..10)."""
+    """Reduce luminance and colour noise of a linear XYZ image (strengths 0..10).
+
+    Runs one call at a time across threads (see raw2film.parallel).
+    """
     if luma <= 0 and chroma <= 0:
         return image
     image = np.asarray(image, dtype=np.float32)

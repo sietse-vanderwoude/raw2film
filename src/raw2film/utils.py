@@ -9,6 +9,7 @@ import numpy as np
 from numba import njit, prange
 
 from raw2film import data
+from raw2film.parallel import one_at_a_time
 
 
 @cache
@@ -248,7 +249,7 @@ def resolution_scaling(image: np.ndarray, resolution) -> np.ndarray:
 
 
 @njit(parallel=True)
-def apply_lut_tetrahedral(
+def _apply_lut_tetrahedral(
     image: np.ndarray,  # float32 image in [0, 1], shape (H, W, 3)
     lut: np.ndarray,  # float32 LUT in [0, 1], shape (size, size, size, 3)
     scale: float = 1.0,
@@ -352,3 +353,9 @@ def apply_lut_tetrahedral(
             out[y, x] = c
 
     return out
+
+
+@one_at_a_time
+def apply_lut_tetrahedral(image: np.ndarray, lut: np.ndarray, scale: float = 1.0) -> np.ndarray:
+    """Apply a tetrahedral 3D LUT to an image (see raw2film.parallel)."""
+    return _apply_lut_tetrahedral(image, lut, scale)
