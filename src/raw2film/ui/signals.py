@@ -153,6 +153,8 @@ class SignalSetupMixin:
         self.close_highlighted_button.triggered.connect(self.image_bar.close_highlighted)
         self.delete_highlighted_button.triggered.connect(self.delete_highlighted)
         self.image_bar.copy_settings.connect(self.copy_settings)
+        self.copy_settings_button.triggered.connect(self.copy_settings_dialog)
+        self.paste_settings_button.triggered.connect(self.paste_settings)
         self.deselect_all_button.triggered.connect(self.image_bar.deselect_all)
         self.reset_image_button.triggered.connect(self.reset_image)
         self.reset_all_images_button.triggered.connect(self.reset_all_images)

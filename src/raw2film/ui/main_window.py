@@ -40,6 +40,7 @@ from raw2film.gpu_processor import GpuProcessor
 from raw2film.gui_objects import (
     AutoShortcutsDialog,
 )
+from raw2film.ui.copy_paste import CopyPasteMixin
 from raw2film.ui.export import ExportMixin
 from raw2film.ui.image_management import ImageManagementMixin
 from raw2film.ui.layout import WindowLayoutMixin
@@ -51,6 +52,7 @@ from raw2film.ui.signals import SignalSetupMixin
 
 class MainWindow(
     ImageManagementMixin,
+    CopyPasteMixin,
     PreviewMixin,
     ExportMixin,
     SettingsMixin,
