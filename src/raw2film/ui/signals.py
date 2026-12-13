@@ -165,6 +165,7 @@ class SignalSetupMixin:
         self.close_non_favorites_button.triggered.connect(self.close_non_favorites)
         self.toggle_favorite_button.triggered.connect(self.image_bar.toggle_highlighted_favorites)
         self.image_bar.favorites_changed.connect(self.save_favorites)
+        self.image_bar.images_loading.connect(self.read_photo_settings)
         self.delete_highlighted_button.triggered.connect(self.delete_highlighted)
         self.image_bar.copy_settings.connect(self.copy_settings)
         self.copy_settings_button.triggered.connect(self.copy_settings_dialog)

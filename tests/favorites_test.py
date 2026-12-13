@@ -19,7 +19,7 @@ def qapp():
 
 def _bar(names, favorites=()):
     bar = ImageBar()
-    bar.set_favorites(favorites)
+    bar.set_favorites({f"/photos/{name}" for name in favorites})
     # Thumbnails load their pictures only when visible; keep them unloaded.
     bar.check_visible = lambda: None
     bar.load_images([f"/photos/{name}" for name in names])
@@ -33,16 +33,16 @@ def test_star_click_toggles_and_reports(qapp):
     changes = []
     bar.favorites_changed.connect(lambda: changes.append(set(bar.favorites)))
     bar.image_labels[1].star.on_click()
-    assert bar.favorites == {"b.nef"}
+    assert bar.favorites == {"/photos/b.nef"}
     assert bar.image_labels[1].favorite
     assert not bar.image_labels[0].favorite
     bar.image_labels[1].star.on_click()
-    assert changes == [{"b.nef"}, set()]
+    assert changes == [{"/photos/b.nef"}, set()]
 
 
 @pytest.mark.component
-def test_favorites_are_kept_by_file_name(qapp):
-    """Favorites saved earlier show on the photos when they are opened again."""
+def test_favorites_show_on_their_photos(qapp):
+    """Favorites known for these paths show on the photos when they are opened."""
     bar = _bar(["a.nef", "b.nef", "c.nef"], favorites={"c.nef", "elsewhere.dng"})
     assert [label.favorite for label in bar.image_labels] == [False, False, True]
 
@@ -73,6 +73,6 @@ def test_toggle_highlighted_marks_all_then_unmarks(qapp):
     bar = _bar(["a.nef", "b.nef", "c.nef"], favorites={"a.nef"})
     bar.highlight_shift(bar.image_labels[1])
     bar.toggle_highlighted_favorites()
-    assert bar.favorites == {"a.nef", "b.nef"}
+    assert bar.favorites == {"/photos/a.nef", "/photos/b.nef"}
     bar.toggle_highlighted_favorites()
     assert bar.favorites == set()

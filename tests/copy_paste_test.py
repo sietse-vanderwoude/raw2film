@@ -150,6 +150,10 @@ class _FakeWindow(CopyPasteMixin):
         self.paste_settings_button = SimpleNamespace(setEnabled=lambda _: None)
         self.loaded = []
         self.saved = 0
+        self.own_settings = set()
+
+    def mark_edited(self, photos):
+        self.own_settings.update(photos)
 
     def update_profile_status(self):
         pass
@@ -188,8 +192,8 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
         "/photos/a.raf",
         ["/photos/a.raf", "/photos/b.raf", "/photos/c.raf"],
         {
-            "a.raf": {"exp_comp": 1.2, "profile": "Ektar", "lens": "A-lens"},
-            "b.raf": {"exp_comp": -0.5, "lens": "B-lens", "zoom": 1.3},
+            "/photos/a.raf": {"exp_comp": 1.2, "profile": "Ektar", "lens": "A-lens"},
+            "/photos/b.raf": {"exp_comp": -0.5, "lens": "B-lens", "zoom": 1.3},
         },
     )
 
@@ -203,7 +207,7 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
     assert json.loads(window.settings["copy_settings_groups"]) == ["exposure", "profile"]
 
     window.paste_settings()
-    assert window.image_params["b.raf"] == {
+    assert window.image_params["/photos/b.raf"] == {
         "exp_comp": 1.2,
         "profile": "Ektar",
         "lens": "B-lens",
@@ -215,7 +219,7 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
     }
     # An image without settings gets the usual first-edit defaults plus the paste,
     # including its own as-shot white balance.
-    assert window.image_params["c.raf"] == {
+    assert window.image_params["/photos/c.raf"] == {
         "exp_comp": 1.2,
         "profile": "Ektar",
         "exp_kelvin": 4800,
@@ -262,9 +266,9 @@ def test_pasting_a_profile_carries_its_unsaved_changes(monkeypatch):
         "/photos/a.raf",
         ["/photos/b.raf", "/photos/c.raf"],
         {
-            "a.raf": {"profile": "Ektar", "profile_overrides": {"sat_adjust": 0.8}},
-            "b.raf": {"profile": "Portra", "profile_overrides": {"grain_size": 9}},
-            "c.raf": {"profile": "Portra"},
+            "/photos/a.raf": {"profile": "Ektar", "profile_overrides": {"sat_adjust": 0.8}},
+            "/photos/b.raf": {"profile": "Portra", "profile_overrides": {"grain_size": 9}},
+            "/photos/c.raf": {"profile": "Portra"},
         },
     )
     window.copy_settings_dialog()
@@ -272,27 +276,27 @@ def test_pasting_a_profile_carries_its_unsaved_changes(monkeypatch):
     unedited = _FakeWindow("/photos/c.raf", ["/photos/b.raf"], window.image_params)
     unedited.settings_clipboard = {"profile": "Ektar", "profile_overrides": {}}
     unedited.paste_settings()
-    assert "profile_overrides" not in window.image_params["b.raf"]
+    assert "profile_overrides" not in window.image_params["/photos/b.raf"]
 
     window.image_bar = SimpleNamespace(
         current_image=lambda: "/photos/a.raf",
         get_highlighted=lambda: ["/photos/b.raf", "/photos/c.raf"],
     )
     window.paste_settings()
-    for name in ("b.raf", "c.raf"):
+    for name in ("/photos/b.raf", "/photos/c.raf"):
         assert window.image_params[name]["profile"] == "Ektar"
         assert window.image_params[name]["profile_overrides"] == {"sat_adjust": 0.8}
-    window.image_params["b.raf"]["profile_overrides"]["sat_adjust"] = 0.5
-    assert window.image_params["c.raf"]["profile_overrides"] == {"sat_adjust": 0.8}
+    window.image_params["/photos/b.raf"]["profile_overrides"]["sat_adjust"] = 0.5
+    assert window.image_params["/photos/c.raf"]["profile_overrides"] == {"sat_adjust": 0.8}
 
 
 @pytest.mark.component
 def test_copying_an_unedited_white_balance_copies_as_shot(monkeypatch):
     """A photo without a stored white balance copies its as-shot one."""
     monkeypatch.setattr(copy_paste, "CopySettingsDialog", _accepting_dialog(["white_balance"]))
-    window = _FakeWindow("/photos/a.raf", ["/photos/b.raf"], {"a.raf": {"exp_comp": 1}})
+    window = _FakeWindow("/photos/a.raf", ["/photos/b.raf"], {"/photos/a.raf": {"exp_comp": 1}})
     window.copy_settings_dialog()
     assert window.settings_clipboard == {"exp_kelvin": 5100, "tint": 0.12}
     window.paste_settings()
-    assert window.image_params["b.raf"]["exp_kelvin"] == 5100
-    assert window.image_params["b.raf"]["tint"] == 0.12
+    assert window.image_params["/photos/b.raf"]["exp_kelvin"] == 5100
+    assert window.image_params["/photos/b.raf"]["tint"] == 0.12

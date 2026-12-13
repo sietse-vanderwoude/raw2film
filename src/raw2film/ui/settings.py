@@ -3,6 +3,7 @@
 import contextlib
 import json
 import logging
+import os
 from pathlib import Path
 
 import PIL.ImageCms
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from raw2film import utils
+from raw2film import sidecar, utils
 from raw2film.utils import load_metadata
 
 logger = logging.getLogger(__name__)
@@ -38,27 +39,25 @@ class SettingsMixin:
         self.save_settings(filename, src)
 
     def save_settings(self, filename, src=None):
-        """Write complete or image-specific settings to JSON."""
+        """Write complete or image-specific settings to JSON (photos keyed by file name)."""
         if src is None:
-            complete_dict = {
-                "image_params": self.image_params,
-                "profile_params": self.profile_params,
+            photos = {
+                os.path.basename(photo): params
+                for photo, params in self._strip_internal_image_params(self.image_params).items()
+                if photo in self.own_settings
             }
+            complete_dict = {"image_params": photos, "profile_params": self.profile_params}
         else:
-            if (
-                "profile" in self.image_params[src]
-                and self.image_params[src]["profile"] in self.profile_params
-            ):
-                profile = self.image_params[src]["profile"]
-                complete_dict = {
-                    "image_params": {src: self.image_params[src]},
-                    "profile_params": {profile: self.profile_params[profile]},
-                }
-            else:
-                complete_dict = {
-                    "image_params": {src: self.image_params[src]},
-                    "profile_params": {},
-                }
+            params = self._strip_internal_image_params({src: self.image_params[src]})[src]
+            profile = params.get("profile")
+            complete_dict = {
+                "image_params": {os.path.basename(src): params},
+                "profile_params": (
+                    {profile: self.profile_params[profile]}
+                    if profile in self.profile_params
+                    else {}
+                ),
+            }
         if Path(filename).is_file():
             with open(filename) as f:
                 old_dict = json.load(f)
@@ -74,31 +73,156 @@ class SettingsMixin:
             json.dump(complete_dict, f)
 
     def save_settings_system(self):
-        """Persist profile and image settings in application QSettings."""
+        """Persist profiles in QSettings and each edited photo's settings beside it."""
         self.settings.setValue("profile_params", json.dumps(self.profile_params))
-        self.settings.setValue(
-            "image_params",
-            json.dumps(self._strip_internal_image_params(self.image_params)),
-        )
+        self.save_photo_settings()
+        self._save_legacy_settings()
 
     def load_settings_system(self):
-        """Restore profile and image settings from persistent QSettings."""
+        """Restore profiles, and photo settings saved by older versions (by file name).
+
+        Photo settings themselves are read from the sidecar files when photos
+        are opened (see read_photo_settings).
+        """
         self.profile_params = json.loads(self.settings.value("profile_params", "{}"))
-        self.image_params = json.loads(self.settings.value("image_params", "{}"))
-        self.migrate_image_params(self.image_params)
-        for params in self.image_params.values():
-            params.pop("_metadata_checked", None)
+        self.image_params = {}
+        self.own_settings = set()
+        """Photos with settings of their own (written to their sidecar)."""
+        self._sidecar_saved = {}
+        """Per photo: the sidecar contents as last read or written (JSON), or None."""
+        self.imported_settings = {}
+        """Settings from raw2film_settings.json files: (folder or None, name) -> params."""
+
+        # Before sidecars, photo settings and favorites were stored here by file
+        # name. Each moves to the first photo opened with that name.
+        legacy = json.loads(self.settings.value("image_params", "{}"))
+        self.legacy_image_params = self._strip_internal_image_params(
+            self.migrate_image_params(legacy)
+        )
+        self.legacy_favorites = set(json.loads(self.settings.value("favorites", "[]")))
+        self.sidecar_fallback = json.loads(self.settings.value("sidecar_fallback", "{}"))
+        """Sidecars that could not be written (e.g. a read-only drive): path -> contents."""
 
         for profile in self.profile_params:
             if self.profile_selector.findText(profile) == -1:
                 self.profile_selector.addItem(profile)
         self.sync_thumbnail_settings()
-        if hasattr(self, "image_bar"):
-            self.image_bar.set_favorites(json.loads(self.settings.value("favorites", "[]")))
+
+    def _save_legacy_settings(self):
+        """Store what is left of the old by-name settings, and the fallback sidecars."""
+        for key, value in (
+            ("image_params", self.legacy_image_params),
+            ("favorites", sorted(self.legacy_favorites)),
+            ("sidecar_fallback", self.sidecar_fallback),
+        ):
+            if value:
+                self.settings.setValue(key, json.dumps(value))
+            else:
+                self.settings.remove(key)
+
+    def forget_photos(self, photos):
+        """Drop deleted photos' settings, favorite status and sidecar files."""
+        for photo in photos:
+            self.image_params.pop(photo, None)
+            self.own_settings.discard(photo)
+            self._sidecar_saved.pop(photo, None)
+            self.sidecar_fallback.pop(photo, None)
+            if hasattr(self, "image_bar"):
+                self.image_bar.favorites.discard(photo)
+            sidecar.write(photo, None)
+        self._save_legacy_settings()
+
+    def mark_edited(self, photos):
+        """Note that photos now have settings of their own, to save beside them."""
+        self.own_settings.update(photos)
+
+    def read_photo_settings(self, photos):
+        """Load settings and favorite status for photos being opened.
+
+        From each photo's sidecar; without one, from a raw2film_settings.json in
+        its folder or the old by-name settings, which then move into a new
+        sidecar.
+        """
+        moved = []
+        favorites = set()
+        for photo in photos:
+            if photo in self._sidecar_saved:
+                continue  # known this session; memory is newer than the file
+            contents = sidecar.read(photo)
+            self._sidecar_saved[photo] = self._sidecar_json(contents)
+            if contents is None and photo in self.sidecar_fallback:
+                contents = self.sidecar_fallback[photo]
+            if contents is not None:
+                if contents.get("settings"):
+                    self.image_params[photo] = self.migrate_image_params(
+                        {photo: dict(contents["settings"])}
+                    )[photo]
+                    self.own_settings.add(photo)
+                if contents.get("favorite"):
+                    favorites.add(photo)
+                continue
+            if self._adopt_named_settings(photo):
+                moved.append(photo)
+            name = os.path.basename(photo)
+            if name in self.legacy_favorites:
+                self.legacy_favorites.discard(name)
+                favorites.add(photo)
+                moved.append(photo)
+        if favorites and hasattr(self, "image_bar"):
+            self.image_bar.favorites |= favorites
+        if moved:
+            self.save_photo_settings(moved)
+            self._save_legacy_settings()
+        self.sync_thumbnail_settings()
+
+    def _adopt_named_settings(self, photo) -> bool:
+        """Give a photo without sidecar the settings saved under its file name, if any."""
+        folder, name = os.path.split(photo)
+        for key in ((folder, name), (None, name)):
+            if key in self.imported_settings:
+                params = self.imported_settings.pop(key)
+                break
+        else:
+            if name not in self.legacy_image_params:
+                return False
+            params = self.legacy_image_params.pop(name)
+        self.image_params[photo] = dict(params)
+        self.own_settings.add(photo)
+        return True
+
+    @staticmethod
+    def _sidecar_json(contents):
+        return None if contents is None else json.dumps(contents, sort_keys=True)
+
+    def save_photo_settings(self, photos=None):
+        """Write the sidecar of every photo (or the given ones) whose settings changed."""
+        if not hasattr(self, "_sidecar_saved"):
+            return
+        favorites = self.image_bar.favorites if hasattr(self, "image_bar") else set()
+        if photos is None:
+            photos = set(self._sidecar_saved) | self.own_settings | favorites
+        fallback_before = dict(self.sidecar_fallback)
+        for photo in photos:
+            settings = {}
+            if photo in self.own_settings and photo in self.image_params:
+                settings = self._strip_internal_image_params({photo: self.image_params[photo]})[
+                    photo
+                ]
+            contents = sidecar.payload(photo, settings, photo in favorites)
+            text = self._sidecar_json(contents)
+            if text == self._sidecar_saved.get(photo) and photo not in self.sidecar_fallback:
+                continue
+            if sidecar.write(photo, contents):
+                self.sidecar_fallback.pop(photo, None)
+            elif contents is not None:
+                self.sidecar_fallback[photo] = contents
+            self._sidecar_saved[photo] = text
+        if self.sidecar_fallback != fallback_before:
+            self._save_legacy_settings()
 
     def save_favorites(self):
-        """Store the favorites right away, so they survive closing the program."""
-        self.settings.setValue("favorites", json.dumps(sorted(self.image_bar.favorites)))
+        """Store favorites right away, so they survive closing the program."""
+        self.save_photo_settings()
         self.settings.sync()
 
     def load_settings_dialogue(self):
@@ -111,17 +235,30 @@ class SettingsMixin:
         """Load settings from raw2film_settings.json in a directory."""
         filename = root + "/raw2film_settings.json" if root else "raw2film_settings.json"
         if Path(filename).is_file():
-            self.load_settings(filename)
+            self.load_settings(filename, folder=root or None)
 
-    def load_settings(self, filename):
-        """Merge saved settings from a JSON file into the current session."""
+    def load_settings(self, filename, folder=None):
+        """Merge saved settings from a JSON file into the current session.
+
+        Photos in the file are named by file name only. They apply to photos
+        without settings of their own: from ``folder`` if given (a folder's own
+        raw2film_settings.json), else from any folder.
+        """
         with open(filename) as f:
             complete_dict = json.load(f)
-        self.migrate_image_params(complete_dict["image_params"])
-        self.image_params = {**complete_dict["image_params"], **self.image_params}
-        self.profile_params = {**complete_dict["profile_params"], **self.profile_params}
-        for params in self.image_params.values():
-            params.pop("_metadata_checked", None)
+        named = self._strip_internal_image_params(
+            self.migrate_image_params(complete_dict.get("image_params", {}))
+        )
+        for name, params in named.items():
+            self.imported_settings.setdefault((folder, os.path.basename(name)), params)
+        self.profile_params = {**complete_dict.get("profile_params", {}), **self.profile_params}
+        if hasattr(self, "image_bar"):
+            adopted = [
+                photo
+                for photo in self.image_bar.get_all()
+                if photo not in self.own_settings and self._adopt_named_settings(photo)
+            ]
+            self.save_photo_settings(adopted)
         for profile in self.profile_params:
             if self.profile_selector.findText(profile) == -1:
                 self.profile_selector.addItem(profile)
@@ -432,35 +569,35 @@ class SettingsMixin:
         if current is None:
             return
         src = current
-        src_short = src.split("/")[-1]
+        photo = src
 
         # Ensure an entry exists for this image
-        if src_short not in self.image_params:
-            self.image_params[src_short] = self.new_photo_defaults({})
+        if photo not in self.image_params:
+            self.image_params[photo] = self.new_photo_defaults({})
 
         # Load metadata and try to find camera/lens
         metadata = load_metadata(src)
         cam, lens = utils.find_data(metadata, self.lensfunpy_db)
 
         if cam is not None:
-            self.image_params[src_short]["cam"] = cam.maker + " " + cam.model
+            self.image_params[photo]["cam"] = cam.maker + " " + cam.model
         else:
-            self.image_params[src_short]["cam"] = "None"
+            self.image_params[photo]["cam"] = "None"
 
         if lens is not None:
-            self.image_params[src_short]["lens"] = lens.model
+            self.image_params[photo]["lens"] = lens.model
         else:
-            self.image_params[src_short]["lens"] = "None"
+            self.image_params[photo]["lens"] = "None"
 
         # Activate lens correction for this image and update UI
-        self.image_params[src_short]["lens_correction"] = True
+        self.image_params[photo]["lens_correction"] = True
         self.lens_correction.setChecked(True)
 
         # Clear any cached raw load that might depend on previous lens/cam
         self._raw_image_cache.clear()
 
         # Refresh UI and reprocess
-        self.load_image_params(src_short, src)
+        self.load_image_params(photo, src)
         self.parameter_changed(src)
 
     def icc_loading_warning(self):

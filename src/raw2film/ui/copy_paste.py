@@ -184,7 +184,7 @@ class CopyPasteMixin:
         names = dialog.selected_names()
         self.settings.setValue("copy_settings_groups", json.dumps(names))
 
-        src_short = current.split("/")[-1]
+        photo = current
         as_shot_kelvin, as_shot_tint = self.as_shot_white_balance(current)
         defaults = {
             **self.dflt_img_params,
@@ -195,7 +195,7 @@ class CopyPasteMixin:
             "profile_overrides": {},
         }
         self.settings_clipboard = extract_settings(
-            self.image_params.get(src_short, {}), defaults, names
+            self.image_params.get(photo, {}), defaults, names
         )
         self.paste_settings_button.setEnabled(bool(self.settings_clipboard))
 
@@ -207,12 +207,13 @@ class CopyPasteMixin:
         if not targets:
             return
         for src in targets:
-            image_params = self.image_params.setdefault(src.split("/")[-1], {})
+            image_params = self.image_params.setdefault(src, {})
             # Same defaults setting_changed fills in for an image's first edit.
             image_params.setdefault("profile", self.dflt_img_params["profile"])
             self.ensure_white_balance(image_params, src)
             self.new_photo_defaults(image_params)
             apply_settings(image_params, self.settings_clipboard)
+            self.mark_edited([src])
             if image_params.get("profile_overrides") == {}:
                 image_params.pop("profile_overrides")
 

@@ -276,6 +276,8 @@ class ImageBar(QScrollArea):
     """Emitted when the image list becomes empty after closing images."""
     favorites_changed = Signal()
     """The set of favorite photos has changed (see ``favorites``)."""
+    images_loading = Signal(list)
+    """Photos are about to be shown (paths): load their settings and favorites now."""
 
     def __init__(self):  # noqa: D107
         super().__init__()
@@ -284,7 +286,7 @@ class ImageBar(QScrollArea):
         self.image_labels = []
         self.settings_images = set()
         self.favorites = set()
-        """File names of favorite photos, like image settings keyed by name."""
+        """Paths of favorite photos."""
 
         self.threadpool = QThreadPool()
 
@@ -357,19 +359,18 @@ class ImageBar(QScrollArea):
         """Refresh selection and settings indicators for every thumbnail."""
         for label in self.image_labels:
             label.set_state(self._state_for_label(label))
-            label.set_has_settings(label.image_path.split("/")[-1] in self.settings_images)
-            label.set_favorite(label.image_path.split("/")[-1] in self.favorites)
+            label.set_has_settings(label.image_path in self.settings_images)
+            label.set_favorite(label.image_path in self.favorites)
 
-    def set_favorites(self, names):
-        """Replace the favorites (file names) without emitting favorites_changed."""
-        self.favorites = set(names)
+    def set_favorites(self, paths):
+        """Replace the favorites (paths) without emitting favorites_changed."""
+        self.favorites = set(paths)
         self.refresh_thumbnail_states()
 
     def toggle_favorite(self, label):
         """Flip one photo's favorite status."""
-        name = label.image_path.split("/")[-1]
-        self.favorites ^= {name}
-        label.set_favorite(name in self.favorites)
+        self.favorites ^= {label.image_path}
+        label.set_favorite(label.image_path in self.favorites)
         self.favorites_changed.emit()
 
     def toggle_highlighted_favorites(self):
@@ -377,23 +378,19 @@ class ImageBar(QScrollArea):
         labels = self.highlighted_labels or (
             {self.selected_label} if self.selected_label else set()
         )
-        names = {label.image_path.split("/")[-1] for label in labels}
-        if not names:
+        paths = {label.image_path for label in labels}
+        if not paths:
             return
-        if names <= self.favorites:
-            self.favorites -= names
+        if paths <= self.favorites:
+            self.favorites -= paths
         else:
-            self.favorites |= names
+            self.favorites |= paths
         self.refresh_thumbnail_states()
         self.favorites_changed.emit()
 
     def close_non_favorites(self) -> int:
         """Close every photo that is not a favorite; return how many were closed."""
-        labels = [
-            label
-            for label in self.image_labels
-            if label.image_path.split("/")[-1] not in self.favorites
-        ]
+        labels = [label for label in self.image_labels if label.image_path not in self.favorites]
         if not labels:
             return 0
         selected_closed = self.selected_label in labels
@@ -405,7 +402,7 @@ class ImageBar(QScrollArea):
 
     def set_settings_images(self, image_paths):
         """Update which thumbnails are marked as having image settings."""
-        settings_images = {image_path.split("/")[-1] for image_path in image_paths}
+        settings_images = set(image_paths)
         if settings_images == self.settings_images:
             return
         self.settings_images = settings_images
@@ -420,6 +417,7 @@ class ImageBar(QScrollArea):
             label.mousePressEvent = lambda event, lbl=label: self.label_mouse_event(event, lbl)
             self.image_layout.addWidget(label)
             self.image_labels.append(label)
+        self.images_loading.emit(self.get_all())
         self.refresh_thumbnail_states()
 
         if self.image_labels:

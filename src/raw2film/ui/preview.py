@@ -82,15 +82,15 @@ class PreviewMixin:
                 return
             else:
                 src = self.image_bar.current_image()
-        src_short = src.split("/")[-1]
-        if src_short not in self.image_params:
+        photo = src
+        if photo not in self.image_params:
             self.load_image_process(src)
             return
-        self._ensure_image_metadata(src_short, src)
+        self._ensure_image_metadata(photo, src)
 
         full_width, full_height = self.image_context.physical_size
 
-        image_args = self.setup_image_params(src_short, src)
+        image_args = self.setup_image_params(photo, src)
         profile_args = self.setup_profile_params(image_args["profile"], src)
         processing_args = {**self.dflt_prf_params, **image_args, **profile_args}
 
@@ -187,9 +187,9 @@ class PreviewMixin:
 
     def setup_image_params(self, src, full_src=None):
         """Merge default and saved parameters for an image."""
-        src_short = src.split("/")[-1]
-        image_params = {**self.dflt_img_params, **self.image_params.get(src_short, {})}
-        if full_src is not None and "exp_kelvin" not in self.image_params.get(src_short, {}):
+        photo = src
+        image_params = {**self.dflt_img_params, **self.image_params.get(photo, {})}
+        if full_src is not None and "exp_kelvin" not in self.image_params.get(photo, {}):
             image_params["exp_kelvin"], image_params["tint"] = self.as_shot_white_balance(full_src)
 
         return image_params
@@ -198,11 +198,11 @@ class PreviewMixin:
         self, src: str, auto_lens_correct: bool, resolution: int | None
     ) -> tuple[dict, dict]:
         """Centralized parameter setup and validation logic."""
-        src_short = src.split("/")[-1]
+        photo = src
 
         # Parameter extraction
         # Photos never opened still get their as-shot white balance.
-        image_args = self.setup_image_params(src_short, src)
+        image_args = self.setup_image_params(photo, src)
         profile_args = self.setup_profile_params(image_args["profile"], src)
         processing_args = {**self.dflt_prf_params, **image_args, **profile_args}
 

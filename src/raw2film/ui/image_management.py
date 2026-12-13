@@ -27,17 +27,19 @@ class ImageManagementMixin:
 
     def reset_image(self):
         """Reset processing settings for every highlighted image."""
-        for src in self.image_bar.get_highlighted():
-            src_short = src.split("/")[-1]
-            if src_short in self.image_params:
-                self.image_params.pop(src_short)
+        for photo in self.image_bar.get_highlighted():
+            self.image_params.pop(photo, None)
+            self.own_settings.discard(photo)
         self.sync_thumbnail_settings()
+        self.save_photo_settings()
         self.load_image(self.image_bar.selected_label.image_path)
 
     def reset_all_images(self):
-        """Clear processing settings for all images."""
+        """Clear processing settings for all images opened in this session."""
         self.image_params = {}
+        self.own_settings.clear()
         self.sync_thumbnail_settings()
+        self.save_photo_settings()
         if self.image_bar.selected_label is not None:
             self.load_image(self.image_bar.selected_label.image_path)
 
@@ -50,24 +52,25 @@ class ImageManagementMixin:
 
     def copy_settings(self, src):
         """Copy the source image settings to every highlighted image."""
-        src_short = src.split("/")[-1]
-        if src_short in self.image_params:
+        photo = src
+        if photo in self.image_params:
             for image in self.image_bar.get_highlighted():
-                image_short = image.split("/")[-1]
+                target = image
                 lens, cam = None, None
-                if image_short in self.image_params and "lens" in self.image_params[image_short]:
-                    lens = self.image_params[image_short]["lens"]
-                if image_short in self.image_params and "cam" in self.image_params[image_short]:
-                    cam = self.image_params[image_short]["cam"]
-                self.image_params[image_short] = self.image_params[src_short].copy()
+                if target in self.image_params and "lens" in self.image_params[target]:
+                    lens = self.image_params[target]["lens"]
+                if target in self.image_params and "cam" in self.image_params[target]:
+                    cam = self.image_params[target]["cam"]
+                self.image_params[target] = self.image_params[photo].copy()
+                self.mark_edited([target])
                 if lens is not None:
-                    self.image_params[image_short]["lens"] = lens
+                    self.image_params[target]["lens"] = lens
                 if cam is not None:
-                    self.image_params[image_short]["cam"] = cam
+                    self.image_params[target]["cam"] = cam
         else:
             for image in self.image_bar.get_highlighted():
-                if image in self.image_params:
-                    self.image_params.pop(image.split("/")[-1])
+                self.image_params.pop(image, None)
+                self.own_settings.discard(image)
         self.sync_thumbnail_settings()
         self.load_image(self.image_bar.selected_label.image_path)
 
@@ -84,17 +87,17 @@ class ImageManagementMixin:
         reply.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         x = reply.exec()
         if x == QMessageBox.StandardButton.Yes:
-            for image in self.image_bar.get_highlighted():
+            deleted = self.image_bar.get_highlighted()
+            for image in deleted:
                 os.remove(image)
+            self.forget_photos(deleted)
             self.image_bar.close_highlighted()
 
     def close_non_favorites(self):
         """Close every open photo that is not marked as a favorite."""
         if not self.image_bar.image_labels:
             return
-        if all(
-            path.split("/")[-1] not in self.image_bar.favorites for path in self.image_bar.get_all()
-        ):
+        if all(path not in self.image_bar.favorites for path in self.image_bar.get_all()):
             reply = QMessageBox(self)
             reply.setText("None of the open images is a favorite. Close them all?")
             reply.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
@@ -182,10 +185,10 @@ class ImageManagementMixin:
         """Load metadata and emit image information for the selected image."""
         current_img = self.image_bar.current_image()
         if current_img:
-            src_short = current_img.split("/")[-1]
-            self._ensure_image_metadata(src_short, current_img)
+            photo = current_img
+            self._ensure_image_metadata(photo, current_img)
             metadata = load_metadata(current_img)
-            image_params = self.image_params.get(src_short, {})
+            image_params = self.image_params.get(photo, {})
             self.info_update.emit(metadata, image_params.get("cam"), image_params.get("lens"))
 
     def load_images(self):
@@ -231,8 +234,8 @@ class ImageManagementMixin:
             filename = image_path.split("/")[-1]
             self.setWindowTitle(f"{filename} - Raw2Film {__version__}")
 
-    def _ensure_image_metadata(self, src_short, src=None, force=False):
-        image_params = self.image_params.setdefault(src_short, {})
+    def _ensure_image_metadata(self, photo, src=None, force=False):
+        image_params = self.image_params.setdefault(photo, {})
         self.new_photo_defaults(image_params)
 
         if image_params.get("_metadata_checked") and not force:
@@ -248,7 +251,7 @@ class ImageManagementMixin:
 
         if src is None and hasattr(self, "image_bar"):
             current = self.image_bar.current_image()
-            if current is not None and current.split("/")[-1] == src_short:
+            if current is not None and current == photo:
                 src = current
 
         if src is not None:
@@ -284,17 +287,17 @@ class ImageManagementMixin:
 
     def load_image_process(self, src, **kwargs):
         """Prepare and process a single image source."""
-        src_short = src.split("/")[-1]
-        self._ensure_image_metadata(src_short, src)
-        if "profile" not in self.image_params[src_short]:
+        photo = src
+        self._ensure_image_metadata(photo, src)
+        if "profile" not in self.image_params[photo]:
             # A photo without settings starts on the default profile.
-            self.image_params[src_short]["profile"] = self.dflt_img_params["profile"]
-        self.ensure_white_balance(self.image_params[src_short], src)
-        self.load_image_params(src_short, src)
+            self.image_params[photo]["profile"] = self.dflt_img_params["profile"]
+        self.ensure_white_balance(self.image_params[photo], src)
+        self.load_image_params(photo, src)
 
         # Emit info update for the image info widget
         metadata = load_metadata(src)
-        image_params = self.image_params.get(src_short, {})
+        image_params = self.image_params.get(photo, {})
         self.info_update.emit(metadata, image_params.get("cam"), image_params.get("lens"))
 
         if self.active:
@@ -308,9 +311,9 @@ class ImageManagementMixin:
         """
         for src in srcs:
             try:
-                src_short = src.split("/")[-1]
+                photo = src
                 # Force=False: _ensure_image_metadata will skip work if already done
-                self._ensure_image_metadata(src_short, src)
+                self._ensure_image_metadata(photo, src)
             except Exception:
                 # Swallow exceptions to avoid crashing the worker thread; nothing
                 # special to do on failure here.
@@ -367,12 +370,13 @@ class ImageManagementMixin:
         if current is not None and current not in targets:
             targets = [*targets, current]
         for src in targets:
-            image_params = self.image_params.setdefault(src.split("/")[-1], {})
+            image_params = self.image_params.setdefault(src, {})
             image_params.setdefault("profile", self.dflt_img_params["profile"])
             self.new_photo_defaults(image_params)
             image_params["exp_kelvin"], image_params["tint"] = self.as_shot_white_balance(src)
+        self.mark_edited(targets)
         if current is not None:
-            params = self.image_params[current.split("/")[-1]]
+            params = self.image_params[current]
             for widget, key in ((self.exp_wb, "exp_kelvin"), (self.tint, "tint")):
                 widget.blockSignals(True)
                 widget.setValue(params[key])
@@ -418,8 +422,9 @@ class ImageManagementMixin:
             self.profile_params.setdefault(profile, {})[key] = value
         else:
             # Unsaved change on each selected photo, until "Update profile".
+            self.mark_edited(targets)
             for src in targets:
-                image_params = self.image_params.setdefault(src.split("/")[-1], {})
+                image_params = self.image_params.setdefault(src, {})
                 image_params.setdefault("profile", self.dflt_img_params["profile"])
                 self.ensure_white_balance(image_params, src)
                 self.new_photo_defaults(image_params)
@@ -445,7 +450,7 @@ class ImageManagementMixin:
     def sync_thumbnail_settings(self):
         """Update thumbnails to indicate which images have custom settings."""
         if hasattr(self, "image_bar"):
-            current_settings = frozenset(self.image_params.keys())
+            current_settings = frozenset(self.own_settings)
             if getattr(self, "_thumbnail_settings_images", None) == current_settings:
                 return
             self._thumbnail_settings_images = current_settings
@@ -457,7 +462,7 @@ class ImageManagementMixin:
             return
         current_image = self.image_bar.current_image()
         if current_image is not None:
-            current_image = current_image.split("/")[-1]
+            current_image = current_image
             if current_image in self.image_params:
                 if (
                     key in self.image_params[current_image]
@@ -475,11 +480,12 @@ class ImageManagementMixin:
         # metadata (via exiftool) can be slow on the first call, so do that in
         # a background worker instead of blocking the UI here.
         to_metadata = []
+        self.mark_edited(self.image_bar.get_highlighted())
         for src in self.image_bar.get_highlighted():
-            src_short = src.split("/")[-1]
-            if src_short not in self.image_params:
-                self.image_params[src_short] = {}
-            ip = self.image_params[src_short]
+            photo = src
+            if photo not in self.image_params:
+                self.image_params[photo] = {}
+            ip = self.image_params[photo]
 
             # Determine whether metadata (cam/lens) likely needs fetching.
             needs_meta = (
@@ -515,7 +521,7 @@ class ImageManagementMixin:
         current = self.image_bar.current_image()
         if current is None:
             return
-        image_params = self.image_params.get(current.split("/")[-1], {})
+        image_params = self.image_params.get(current, {})
         overrides = image_params.pop("profile_overrides", None)
         if not overrides:
             return
@@ -537,7 +543,7 @@ class ImageManagementMixin:
     def revert_to_profile(self):
         """Discard the selected photos' unsaved profile changes."""
         for src in self.image_bar.get_highlighted():
-            self.image_params.get(src.split("/")[-1], {}).pop("profile_overrides", None)
+            self.image_params.get(src, {}).pop("profile_overrides", None)
         current = self.image_bar.current_image()
         if current is not None:
             self._apply_profile_to_widgets(
@@ -579,7 +585,7 @@ class ImageManagementMixin:
     def update_wb_mode(self, _value=None):
         """Show which preset, if any, the current photo's white balance matches."""
         current = self.image_bar.current_image()
-        params = self.image_params.get(current.split("/")[-1], {}) if current else {}
+        params = self.image_params.get(current, {}) if current else {}
         kelvin = params.get("exp_kelvin", self.exp_wb.getValue())
         tint = params.get("tint", self.tint.getValue())
         mode = "Custom"
@@ -606,7 +612,7 @@ class ImageManagementMixin:
 
     def profile_overrides(self, src, profile=None) -> dict:
         """Return a photo's unsaved profile changes (only if it uses ``profile``)."""
-        image_params = self.image_params.get(src.split("/")[-1], {})
+        image_params = self.image_params.get(src, {})
         image_profile = image_params.get("profile", self.dflt_img_params["profile"])
         if profile is not None and image_profile != profile:
             return {}
