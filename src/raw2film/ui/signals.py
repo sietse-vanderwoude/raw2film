@@ -27,10 +27,10 @@ class SignalSetupMixin:
         create_shortcut("Ctrl+R", self.rotate_image, "Rotate image 90°")
 
         #  Zoom Controls
-        create_shortcut("Ctrl++", lambda: self.zoom.increase(5), "Zoom in")
-        create_shortcut("Ctrl+-", lambda: self.zoom.decrease(5), "Zoom out")
-        create_shortcut("Shift+Ctrl++", self.zoom.increase, "Zoom in (fine)")
-        create_shortcut("Shift+Ctrl+-", self.zoom.decrease, "Zoom out (fine)")
+        create_shortcut("Ctrl++", lambda: self.zoom.increase(5), "Crop zoom in")
+        create_shortcut("Ctrl+-", lambda: self.zoom.decrease(5), "Crop zoom out")
+        create_shortcut("Shift+Ctrl++", self.zoom.increase, "Crop zoom in (fine)")
+        create_shortcut("Shift+Ctrl+-", self.zoom.decrease, "Crop zoom out (fine)")
 
         #  Profile Selection (Dynamic Loop for 1-9)
         for i in range(1, 10):
@@ -135,6 +135,7 @@ class SignalSetupMixin:
         self.profile_selector.currentTextChanged.connect(self.load_profile_params)
         self.save_settings_button.triggered.connect(self.save_settings_dialogue)
         self.load_settings_button.triggered.connect(self.load_settings_dialogue)
+        self.image_bar.image_changed.connect(self.reset_view)
         self.image_bar.image_changed.connect(self.load_image)
         self.image_bar.image_changed.connect(self.update_window_title)
         self.add_profile.released.connect(self.add_profile_prompt)

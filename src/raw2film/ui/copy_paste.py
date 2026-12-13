@@ -40,7 +40,7 @@ SETTING_GROUPS: tuple[SettingGroup, ...] = (
     SettingGroup("highlight_burn", "Highlight burn", ("highlight_burn", "burn_scale")),
     SettingGroup("rotate_flip", "Rotate 90° and flip", ("rotate_times", "flip")),
     SettingGroup("rotation", "Rotation angle", ("rotation",)),
-    SettingGroup("zoom", "Zoom", ("zoom",)),
+    SettingGroup("zoom", "Crop zoom", ("zoom",)),
     SettingGroup("lens_correction", "Lens correction on/off", ("lens_correction",)),
     SettingGroup(
         "camera_lens",

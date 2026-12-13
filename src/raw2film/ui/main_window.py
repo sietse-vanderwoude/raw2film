@@ -48,11 +48,13 @@ from raw2film.ui.panel_setup import PanelSetupMixin
 from raw2film.ui.preview import PreviewMixin
 from raw2film.ui.settings import SettingsMixin
 from raw2film.ui.signals import SignalSetupMixin
+from raw2film.ui.view_zoom import ViewZoomMixin
 
 
 class MainWindow(
     ImageManagementMixin,
     CopyPasteMixin,
+    ViewZoomMixin,
     PreviewMixin,
     ExportMixin,
     SettingsMixin,
@@ -66,6 +68,8 @@ class MainWindow(
     ui_update = Signal(dict)
 
     info_update = Signal(dict, str, str)
+    view_changed = Signal()
+    """The preview's zoom or pan changed, or a new preview was rendered."""
 
     """The UI has updated."""
 
@@ -249,8 +253,11 @@ class MainWindow(
 
     def eventFilter(self, watched, event):
         """Handle Qt events forwarded to this window."""
-        if watched == self.image and event.type() == QEvent.Type.Resize:
-            self.parameter_changed()
+        if watched == self.image:
+            if event.type() == QEvent.Type.Resize:
+                self.parameter_changed()
+            elif self.handle_view_event(event):
+                return True
 
         return super().eventFilter(watched, event)
 

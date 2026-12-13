@@ -404,10 +404,14 @@ class PanelSetupMixin:
         self.zoom.setMinMaxTicks(1, 2, 1, 100, default=self.dflt_img_params["zoom"])
         basic_settings_group.add_option(
             self.zoom,
-            "Zoom",
+            "Crop zoom",
             self.dflt_img_params["zoom"],
             self.zoom.setValue,
-            tool_tip="Crop into the image.\n(Ctrl+Plus: zoom in)\n(Ctrl+Minus: zoom out)",
+            tool_tip=(
+                "Crop into the image. This changes the export; to look closer without\n"
+                "cropping, zoom the preview instead (pinch, mouse wheel or the zoom bar).\n"
+                "(Ctrl+Plus: crop in)\n(Ctrl+Minus: crop out)"
+            ),
         )
 
         self.format_selector = WideComboBox(self)

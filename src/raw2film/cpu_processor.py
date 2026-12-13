@@ -26,6 +26,9 @@ class CpuProcessor:
         self.device = get_default_device()
         self.queue = self.device.queue
 
+        self.source_resolution = None
+        """Size (width, height) of the cropped photo at the raw file's full resolution."""
+
         # Init textures
         self.tex_input = None
         self.tex_a = None
@@ -124,6 +127,9 @@ class CpuProcessor:
         image = crop_rotate_zoom(
             image, frame_width, frame_height, rotation, zoom, rotate_times, flip
         )
+        # Size (width, height) of the cropped image at the raw file's full resolution.
+        size_factor = 2 if half_size else 1
+        self.source_resolution = (image.shape[1] * size_factor, image.shape[0] * size_factor)
 
         if chroma_nr:
             image = chroma_nr_filter(image, chroma_nr)

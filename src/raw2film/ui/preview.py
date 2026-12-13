@@ -2,7 +2,6 @@
 
 import logging
 
-import numpy as np
 from PySide6.QtCore import (
     QTimer,
 )
@@ -12,6 +11,7 @@ from spectral_film_lut.ui.widgets.controls import (
 
 from raw2film import utils
 from raw2film.utils import generate_histogram, load_metadata
+from raw2film.view import content_size
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +45,12 @@ class PreviewMixin:
         self.running = False
         if self.waiting:
             self.waiting = False
+            self._view_redraw_pending = False  # the full render draws the current view
             self.create_context()
             self.start_worker(self.update_preview)
+        elif self._view_redraw_pending:
+            self._view_redraw_pending = False
+            self.start_worker(self._redraw_view_worker)
 
     def progress_fn(self, n):
         """Accept a worker progress update."""
@@ -70,40 +74,6 @@ class PreviewMixin:
         if semaphore:
             worker.signals.finished.connect(self.update_finished)
         self.threadpool.start(worker)
-
-    def numpy_to_canvas(
-        self,
-        image: np.ndarray,
-        full_height: int,
-        full_width: int,
-    ):
-        """Render an RGB image into a bitmap-sized preview canvas."""
-        image = np.ascontiguousarray(image)
-
-        image_height, image_width = image.shape[:2]
-
-        canvas_ratio = full_width / full_height
-        image_ratio = image_width / image_height
-
-        if canvas_ratio > image_ratio:
-            canvas_height = image_height
-            canvas_width = round(image_height * canvas_ratio)
-        else:
-            canvas_width = image_width
-            canvas_height = round(image_width / canvas_ratio)
-
-        y_offset = (canvas_height - image_height) // 2
-        x_offset = (canvas_width - image_width) // 2
-
-        canvas_rgba = np.zeros((canvas_height, canvas_width, 4), dtype=np.uint8)
-
-        canvas_rgba[y_offset : y_offset + image_height, x_offset : x_offset + image_width, 0:3] = (
-            image
-        )
-
-        canvas_rgba[y_offset : y_offset + image_height, x_offset : x_offset + image_width, 3] = 255
-
-        self.image_context.set_bitmap(canvas_rgba)
 
     def update_preview(self, src=None, *args, **kwargs):
         """Process and draw the selected or explicitly supplied image."""
@@ -130,10 +100,15 @@ class PreviewMixin:
                 processing_args["inversion"] = True
             processing_args["print_film"] = self.filmstocks[processing_args["print_film"]]
 
+        # Zoomed in, render larger than the window so the detail stays sharp. The
+        # full-size raw is only decoded when half size would not have enough pixels.
+        processing_zoom = self.preview_processing_zoom(full_width, full_height)
         processing_args["resolution"] = (
-            full_height,
-            full_width,
+            round(full_height * processing_zoom),
+            round(full_width * processing_zoom),
         )
+        fit_scale = self.view_fit_scale()
+        processing_args["half_size"] = not (fit_scale and fit_scale * processing_zoom > 0.5)
 
         if self.half_res_preview.isChecked():
             processing_args["resolution"] = tuple(x // 2 for x in processing_args["resolution"])
@@ -143,12 +118,25 @@ class PreviewMixin:
             processing_args["halation"] = False
         try:
             if self.context_mode == "wgpu":
+                self.gpu_processor.preview_view = self.view
                 self.gpu_processor.process(
                     src,
                     icc_transform=self.icc_transform,
                     dst_texture=self.image_context.get_current_texture(),
                     histogram_texture=self.histogram_context.get_current_texture(),
                     **processing_args,
+                )
+                gpu = self.gpu_processor
+                content = content_size(
+                    gpu.canvas_resolution, gpu.output_resolution, gpu.pipeline_resolution
+                )
+                image_fraction = (
+                    gpu.output_resolution[0] / content[0]
+                    if gpu.canvas_resolution is not None and gpu.output_resolution is not None
+                    else 1.0
+                )
+                self.store_view_geometry(
+                    content, image_fraction, gpu.source_resolution, processing_zoom
                 )
             else:
                 image = self.cpu_processor.process(
@@ -158,8 +146,14 @@ class PreviewMixin:
                 )
                 histogram = generate_histogram(image, height=80)
                 self.histogram_context.set_bitmap(histogram)
-                _img_height, _img_width, _ = image.shape
-                self.numpy_to_canvas(image, full_height, full_width)
+                img_height, img_width, _ = image.shape
+                self.store_view_geometry(
+                    (img_width, img_height),
+                    1.0,
+                    self.cpu_processor.source_resolution,
+                    processing_zoom,
+                )
+                self.draw_bitmap_preview(image, full_height, full_width)
         except AttributeError:
             QTimer.singleShot(100, lambda: self.update_preview(src))
 

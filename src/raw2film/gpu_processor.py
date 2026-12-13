@@ -29,6 +29,7 @@ from raw2film.utils import (
     load_metadata,
     resolution_scaling,
 )
+from raw2film.view import FIT, View, content_size, view_rect
 
 
 class GpuTexture:
@@ -233,6 +234,10 @@ class GpuProcessor:
         self.output_resolution = None
         self.canvas_resolution = None
         self.canvas_color = None
+        self.source_resolution = None
+        """Size (width, height) of the cropped photo at the raw file's full resolution."""
+        self._preview_snapshot = None
+        """Last preview result and its geometry, to redraw it with another view."""
 
         self.lut_1d_sampler = self.device.create_sampler(
             mag_filter=wgpu.FilterMode.linear,
@@ -815,6 +820,9 @@ class GpuProcessor:
         image = crop_rotate_zoom(
             image, frame_width, frame_height, rotation, zoom, rotate_times, flip
         )
+        # Size of the cropped image at the raw file's full resolution.
+        size_factor = 2 if half_size else 1
+        source_res = (image.shape[1] * size_factor, image.shape[0] * size_factor)
 
         if chroma_nr:
             image = chroma_nr_filter(image, chroma_nr)
@@ -849,6 +857,7 @@ class GpuProcessor:
             "output_resolution": output_res,
             "canvas_resolution": canvas_res,
             "pipeline_resolution": (width, height),
+            "source_resolution": source_res,
         }
 
     def prepare_gpu_textures(self, cpu_payload):
@@ -856,6 +865,7 @@ class GpuProcessor:
         self.output_resolution = cpu_payload["output_resolution"]
         self.canvas_resolution = cpu_payload["canvas_resolution"]
         self.pipeline_resolution = cpu_payload["pipeline_resolution"]
+        self.source_resolution = cpu_payload.get("source_resolution")
         self._ensure_image_texture(cpu_payload["image_array"], self.canvas_resolution)
 
     def load_mtf_kernel(
@@ -1529,38 +1539,43 @@ class GpuProcessor:
         if submit_instantly:
             self.queue.submit([encoder.finish()])
 
-    def _bind_copy_to_dst(self, src_texture, dst_texture):
+    def _preview_geometry(self) -> dict:
+        """Geometry the copy pass needs, captured so a preview can be redrawn later."""
+        return {
+            "canvas_resolution": self.canvas_resolution,
+            "output_resolution": self.output_resolution,
+            "pipeline_resolution": self.pipeline_resolution,
+            "canvas_color": self.canvas_color,
+        }
+
+    def _bind_copy_to_dst(self, src_texture, dst_texture, view: View = FIT, geometry=None):
+        """Bind the pass that scales the result into the destination.
+
+        ``view`` zooms and pans the preview; it must stay ``FIT`` for exports.
+        ``geometry`` defaults to the current image's.
+        """
+        geometry = geometry or self._preview_geometry()
+        canvas_resolution = geometry["canvas_resolution"]
+        output_resolution = geometry["output_resolution"]
+        canvas_color = geometry["canvas_color"]
         src_w, src_h, _ = src_texture.size
         dst_w, dst_h, _ = dst_texture.size
 
         # 1. Determine the overall canvas/container bounds shaping the destination
         # viewport aspect ratio
-        has_canvas = (
-            getattr(self, "canvas_resolution", None) is not None and self.canvas_resolution[0] > 0
+        has_canvas = canvas_resolution is not None and canvas_resolution[0] > 0
+
+        content_w, content_h = content_size(
+            canvas_resolution,
+            output_resolution,
+            geometry["pipeline_resolution"] or (src_w, src_h),
         )
 
-        if has_canvas:
-            content_w, content_h = self.canvas_resolution
-        elif getattr(self, "output_resolution", None) is not None and self.output_resolution[0] > 0:
-            content_w, content_h = self.output_resolution
-        else:
-            content_w, content_h = getattr(self, "pipeline_resolution", (src_w, src_h))
-
-        src_aspect = content_w / content_h
-        dst_aspect = dst_w / dst_h
-
-        # 2. Calculate the maximum letterboxed/pillarboxed space available for the
-        # canvas container
-        if src_aspect > dst_aspect:
-            canvas_render_w = dst_w
-            canvas_render_h = dst_w / src_aspect
-            canvas_offset_x = 0.0
-            canvas_offset_y = (dst_h - canvas_render_h) / 2.0
-        else:
-            canvas_render_w = dst_h * src_aspect
-            canvas_render_h = dst_h
-            canvas_offset_x = (dst_w - canvas_render_w) / 2.0
-            canvas_offset_y = 0.0
+        # 2. Place the canvas container: letterboxed to fit, then zoomed and
+        # panned by the view (FIT keeps the plain letterboxed placement).
+        canvas_offset_x, canvas_offset_y, canvas_render_w, canvas_render_h = view_rect(
+            view, content_w, content_h, dst_w, dst_h
+        )
 
         # Define canvas bounds in destination pixel space
         if has_canvas:
@@ -1577,18 +1592,15 @@ class GpuProcessor:
             )
 
         # Normalize canvas color from 0-255 integers to 0.0-1.0 floats
-        raw_color = self.canvas_color if self.canvas_color is not None else (255, 255, 255)
+        raw_color = canvas_color if canvas_color is not None else (255, 255, 255)
         # Check if color is already normalized floats or 0-255 ints
         c_r = raw_color[0] / 255.0 if max(raw_color) > 1.0 else float(raw_color[0])
         c_g = raw_color[1] / 255.0 if max(raw_color) > 1.0 else float(raw_color[1])
         c_b = raw_color[2] / 255.0 if max(raw_color) > 1.0 else float(raw_color[2])
 
         # 3. Calculate the actual rendering size of the physical texture image.
-        if (
-            getattr(self, "canvas_resolution", None) is not None
-            and getattr(self, "output_resolution", None) is not None
-        ):
-            target_w, target_h = self.output_resolution
+        if canvas_resolution is not None and output_resolution is not None:
+            target_w, target_h = output_resolution
 
             scale_factor_x = target_w / content_w
             scale_factor_y = target_h / content_h
@@ -1647,6 +1659,23 @@ class GpuProcessor:
         )
 
         return bind_group, (dst_w, dst_h)
+
+    preview_view: View = FIT
+    """Zoom and pan applied to previews drawn into a window (never to exports)."""
+
+    def redraw_preview(self, dst_texture, view: View) -> bool:
+        """Redraw the last preview with another view, without processing it again.
+
+        Returns False when there is no preview to redraw.
+        """
+        self.preview_view = view
+        snapshot = self._preview_snapshot
+        if snapshot is None:
+            return False
+        texture, geometry = snapshot
+        binding, dst_size = self._bind_copy_to_dst(texture, dst_texture, view, geometry)
+        self._dispatch(self.pipeline_copy_to_int, binding, dst_size, wg_size=(16, 16))
+        return True
 
     def process(
         self,
@@ -1981,9 +2010,17 @@ class GpuProcessor:
         idx = 1 - idx
 
         # Blit & Readback Target Output Selection
+        if dst_texture is not None:
+            view = self.preview_view
+            self._preview_snapshot = (ping_pong_tex[idx].texture, self._preview_geometry())
+        else:
+            # Exports reuse the work textures, so the last preview can't be redrawn.
+            view = FIT
+            self._preview_snapshot = None
         binding, dst_size = self._bind_copy_to_dst(
             ping_pong_tex[idx].texture,
             dst_texture if dst_texture else self.tex_int_out.texture,
+            view,
         )
         self._dispatch(
             self.pipeline_copy_to_int,
