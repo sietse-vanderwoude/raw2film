@@ -1968,9 +1968,9 @@ class GpuProcessor:
             self._ensure_lut_2d(neutral.input_lut(exp_kelvin, tint, exp_comp))
             self.input_param_dict = input_params
 
-        curve_params = {"neutral": True}
+        curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}
         if curve_params != self.curve_param_dict:
-            curve = neutral.density_curve()
+            curve = neutral.density_curve(camera_curve, gamma_func)
             self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
             self._ensure_lut_1d(curve, True)
             self._ensure_lut_1d(curve, False, adjusted=True)
@@ -1979,12 +1979,10 @@ class GpuProcessor:
 
         output_params = {
             "neutral": True,
-            "gamma_func": gamma_func,
             "icc_transform": icc_transform,
-            "camera_curve": camera_curve,
         }
         if output_params != self.output_param_dict:
-            self._ensure_lut_3d(neutral.output_lut(gamma_func, icc_transform, camera_curve))
+            self._ensure_lut_3d(neutral.output_lut(icc_transform))
             self.output_param_dict = output_params
 
     def _load_film_luts(

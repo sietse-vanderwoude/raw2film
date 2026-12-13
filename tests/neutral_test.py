@@ -72,10 +72,10 @@ def test_per_photo_curve_is_interpolated_in_stops():
 
 @pytest.mark.component
 def test_full_chain_matches_the_tone_curve():
-    """Shaper plus output LUT put mid grey where the tone curve says (sRGB encoded)."""
+    """Curve stage plus output LUT put mid grey where the tone curve says (sRGB)."""
     log_value = np.log10(np.full((1, 1, 3), 0.18, np.float32))
     shaped = multi_channel_interp(log_value, neutral.density_curve()).astype(np.float32)
-    display = apply_lut_tetrahedral(shaped, neutral.output_lut("sRGB"), 0.25).ravel()
+    display = apply_lut_tetrahedral(shaped, neutral.output_lut(), 0.25).ravel()
     linear = float(neutral.tone_curve(0.18))
     expected = 1.055 * linear ** (1 / 2.4) - 0.055
     assert display == pytest.approx([expected] * 3, abs=3e-3)
@@ -83,11 +83,30 @@ def test_full_chain_matches_the_tone_curve():
 
 @pytest.mark.component
 def test_density_curve_covers_the_lut_range():
-    """The shaper spans exactly the 0..4 range the output stage reads."""
+    """The curve stage spans the 0..4 range the output stage reads."""
     curve = neutral.density_curve()
     assert curve.shape[0] == 4
-    assert curve[1, 0] == pytest.approx(0.0)
-    assert curve[1, -1] == pytest.approx(neutral.DENSITY_MAX)
+    assert curve[1, 0] == pytest.approx(0.0, abs=1e-3)
+    assert curve[1, -1] == pytest.approx(neutral.DENSITY_MAX, rel=2e-3)
+
+
+@pytest.mark.component
+def test_16_bit_intermediate_does_not_comb_the_histogram():
+    """Through a 16-bit float step between stages (as on the GPU), levels stay even.
+
+    With a log encoding in that step, levels alternated between more and fewer
+    pixels than their neighbours.
+    """
+    scene = 2.0 ** np.linspace(np.log2(0.18) - 3, np.log2(0.18) + 1.5, 200_000)
+    log_value = np.log10(np.repeat(scene[None, :, None], 3, axis=2)).astype(np.float32)
+    stage = multi_channel_interp(log_value, neutral.density_curve()).astype(np.float16)
+    display = apply_lut_tetrahedral(stage.astype(np.float32), neutral.output_lut(), 0.25)
+    levels = np.round(display[0, :, 1] * 255).astype(int)
+    counts = np.bincount(levels)[levels.min() + 2 : levels.max() - 2]
+    smooth = np.convolve(counts, np.ones(5) / 5, "same")[2:-2]
+    assert np.all(counts > 0)
+    # Old log encoding: 0.14 on average; display values: 0.007.
+    assert np.abs(counts[2:-2] / smooth - 1).mean() < 0.05
 
 
 @pytest.mark.component

@@ -10,11 +10,17 @@ three stages for a plain conversion, so both processors and every output path
    linear Rec. 709, and a gentle gamut compression. White balance uses the same
    definition as the film path: grey lit at ``exp_kelvin``/``tint`` comes out
    neutral, so a setting judged here also stays neutral on film.
-2. Density: a log2 shaper spreading LOG2_RANGE stops evenly over 0..4.
-3. Output: a tone curve, then the output gamma and the display ICC transform.
+2. Density: the tone curve and the output gamma, so this stage already writes
+   the final display values (scaled to 0..4, the range the output stage reads).
    The tone curve is fitted per photo to the camera's own JPEG rendering
    (camera_match), which also brings back the camera's exposure; without one, a
    fixed camera-like curve (CAMERA_LIKE) on raw2film's auto exposure.
+3. Output: an identity, plus the display ICC transform when there is one.
+
+Why the tone curve sits in stage 2: the GPU keeps the image between stages in
+16-bit floats. Display values fit that well (steps of ~0.1 of an 8-bit level);
+a log encoding of 17 stops did not (steps of ~0.5 level at mid grey), which
+combed the histogram.
 """
 
 import numpy as np
@@ -116,19 +122,19 @@ def input_lut(exp_kelvin: float, tint: float, exp_comp: float, size: int = 129) 
     return gamut_compress(rgb).astype(np.float32)
 
 
-def density_curve(size: int = 1024) -> np.ndarray:
-    """1D curve for the density stage: log10 input -> 0..DENSITY_MAX, linear in stops.
+def density_curve(curve=None, gamma_func: str = "sRGB", size: int = 1024) -> np.ndarray:
+    """1D curve for the density stage: log10 scene value -> display value x DENSITY_MAX.
 
-    Shape (4, size): row 0 holds the log10 positions, rows 1-3 the outputs.
+    Applies the tone curve (per photo, or the fixed camera-like one) and the
+    output gamma. Shape (4, size): row 0 holds the log10 positions, rows 1-3 the
+    outputs.
     """
     log2_values = np.linspace(LOG2_MIN, LOG2_MAX, size)
-    output = (log2_values - LOG2_MIN) / (LOG2_MAX - LOG2_MIN) * DENSITY_MAX
+    peak = GAMMA_FUNCTION_PEAK.get(gamma_func, 1.0)
+    encode = GAMMA_FUNCTIONS.get(gamma_func, GAMMA_FUNCTIONS["sRGB"])
+    display = np.clip(encode(tone_curve(2.0**log2_values, curve) * peak), 0.0, 1.0)
+    output = display * DENSITY_MAX
     return np.vstack((log2_values * np.log10(2.0), output, output, output)).astype(np.float32)
-
-
-def shaper_to_linear(value: np.ndarray) -> np.ndarray:
-    """Undo the density stage: 0..DENSITY_MAX back to scene-linear values."""
-    return 2.0 ** (LOG2_MIN + np.asarray(value) / DENSITY_MAX * (LOG2_MAX - LOG2_MIN))
 
 
 def camera_like_curve(linear: np.ndarray) -> np.ndarray:
@@ -173,14 +179,9 @@ def apply_icc_to_lut(lut: np.ndarray, icc_transform) -> np.ndarray:
     return (np.array(image, np.uint8).reshape(shape) / 255.0).astype(np.float32)
 
 
-def output_lut(
-    gamma_func: str = "sRGB", icc_transform=None, curve=None, size: int = 65
-) -> np.ndarray:
-    """3D LUT for the output stage: shaper values -> encoded display RGB."""
-    values = np.linspace(0.0, DENSITY_MAX, size)
-    peak = GAMMA_FUNCTION_PEAK.get(gamma_func, 1.0)
-    encode = GAMMA_FUNCTIONS.get(gamma_func, GAMMA_FUNCTIONS["sRGB"])
-    channel = np.clip(encode(tone_curve(shaper_to_linear(values), curve) * peak), 0.0, 1.0)
+def output_lut(icc_transform=None, size: int = 65) -> np.ndarray:
+    """3D LUT for the output stage: display values in, display ICC applied if any."""
+    channel = np.linspace(0.0, 1.0, size)
     r, g, b = np.meshgrid(channel, channel, channel, indexing="ij")
     lut = np.stack((r, g, b), axis=-1).astype(np.float32)
     return apply_icc_to_lut(lut, icc_transform)

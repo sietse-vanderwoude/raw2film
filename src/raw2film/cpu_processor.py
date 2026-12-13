@@ -453,23 +453,22 @@ class CpuProcessor:
             self.tex_lut_2d = neutral.input_lut(exp_kelvin, tint, exp_comp)
             self.input_param_dict = input_params
 
-        if self.curve_param_dict != {"neutral": True}:
-            curve = neutral.density_curve()
+        curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}
+        if self.curve_param_dict != curve_params:
+            curve = neutral.density_curve(camera_curve, gamma_func)
             self.dye_inhibition_active = False
             self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
             self.tex_lut_1d = curve
             self.tex_lut_1d_adjusted = curve
             self.positive_film = False
-            self.curve_param_dict = {"neutral": True}
+            self.curve_param_dict = curve_params
 
         output_params = {
             "neutral": True,
-            "gamma_func": gamma_func,
             "icc_transform": icc_transform,
-            "camera_curve": camera_curve,
         }
         if output_params != self.output_param_dict:
-            self.tex_lut_3d = neutral.output_lut(gamma_func, icc_transform, camera_curve)
+            self.tex_lut_3d = neutral.output_lut(icc_transform)
             self.output_param_dict = output_params
 
     def _load_film_luts(
