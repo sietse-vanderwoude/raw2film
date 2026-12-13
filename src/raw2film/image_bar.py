@@ -2,16 +2,20 @@
 
 import gc
 import io
+import math
 
 import rawpy
 from PIL import Image, ImageOps
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (
+    QColor,
     QImage,
     QKeySequence,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
+    QPolygonF,
     QShortcut,
     QWheelEvent,
 )
@@ -61,6 +65,54 @@ class RoundedLabel(QLabel):
             super().paintEvent(event)
 
 
+class FavoriteStar(QWidget):
+    """A star in a thumbnail's corner: filled for a favorite, outlined on hover."""
+
+    SIZE = 18
+
+    def __init__(self, on_click, parent=None):  # noqa: D107
+        super().__init__(parent)
+        self.on_click = on_click
+        self.favorite = False
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Favorite: keep this photo when closing non-favorites")
+
+    def set_favorite(self, favorite: bool):
+        """Show the star filled (favorite) or outlined."""
+        self.favorite = favorite
+        self.update()
+
+    def mousePressEvent(self, event):  # noqa: D102
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.on_click()
+            event.accept()
+        else:
+            event.ignore()
+
+    def paintEvent(self, event):  # noqa: D102
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2 + 0.5)
+        outer, inner = self.SIZE / 2 - 1.5, (self.SIZE / 2 - 1.5) * 0.45
+        points = [
+            center
+            + QPointF(
+                (outer if i % 2 == 0 else inner) * math.sin(i * math.pi / 5),
+                -(outer if i % 2 == 0 else inner) * math.cos(i * math.pi / 5),
+            )
+            for i in range(10)
+        ]
+        star = QPolygonF(points)
+        if self.favorite:
+            painter.setPen(QPen(QColor(0, 0, 0, 140), 1.2))
+            painter.setBrush(QColor("#ffc83d"))
+        else:
+            painter.setPen(QPen(QColor(255, 255, 255, 230), 1.5))
+            painter.setBrush(QColor(0, 0, 0, 90))
+        painter.drawPolygon(star)
+
+
 _thumbnail_color = {
     "default": "transparent",
     "highlighted": "#808080",
@@ -71,7 +123,7 @@ _thumbnail_color = {
 class Thumbnail(QFrame):
     """A thumbnail frame for the image bar."""
 
-    def __init__(self, image_path, parent=None):  # noqa: D107
+    def __init__(self, image_path, parent=None, on_favorite=None):  # noqa: D107
         super().__init__(parent)
         self.image_path = image_path
         self.setToolTip(image_path)
@@ -100,6 +152,15 @@ class Thumbnail(QFrame):
         shadow.setColor(Qt.GlobalColor.black)
         self.settings_dot.setGraphicsEffect(shadow)
         self.settings_dot.hide()
+
+        self.favorite = False
+        self.star = FavoriteStar(on_favorite or (lambda: None), self)
+        star_shadow = QGraphicsDropShadowEffect(self.star)
+        star_shadow.setBlurRadius(6)
+        star_shadow.setOffset(0, 0)
+        star_shadow.setColor(Qt.GlobalColor.black)
+        self.star.setGraphicsEffect(star_shadow)
+        self.star.hide()
 
         # Layout
         layout = QVBoxLayout(self)
@@ -140,8 +201,24 @@ class Thumbnail(QFrame):
             )
             scaled_pixmap.setDevicePixelRatio(self.devicePixelRatioF())
             self.label.setPixmap(scaled_pixmap)
-        self.settings_dot.move(self.width() - self.settings_dot.width() - 6, 6)
+        self.settings_dot.move(8, 8)
         self.settings_dot.raise_()
+        self.star.move(self.width() - self.star.width() - 5, 5)
+        self.star.raise_()
+
+    def set_favorite(self, favorite: bool):
+        """Show the star filled for a favorite; otherwise only while hovering."""
+        self.favorite = favorite
+        self.star.set_favorite(favorite)
+        self.star.setVisible(favorite or self.underMouse())
+
+    def enterEvent(self, event):  # noqa: D102
+        self.star.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: D102
+        self.star.setVisible(self.favorite)
+        super().leaveEvent(event)
 
     def setPixmap(self, pixmap: QPixmap):  # noqa: D102
         if pixmap:
@@ -197,6 +274,8 @@ class ImageBar(QScrollArea):
     """Settings are to be copied between images."""
     images_empty = Signal()
     """Emitted when the image list becomes empty after closing images."""
+    favorites_changed = Signal()
+    """The set of favorite photos has changed (see ``favorites``)."""
 
     def __init__(self):  # noqa: D107
         super().__init__()
@@ -204,6 +283,8 @@ class ImageBar(QScrollArea):
         self.highlighted_labels = set()
         self.image_labels = []
         self.settings_images = set()
+        self.favorites = set()
+        """File names of favorite photos, like image settings keyed by name."""
 
         self.threadpool = QThreadPool()
 
@@ -277,6 +358,50 @@ class ImageBar(QScrollArea):
         for label in self.image_labels:
             label.set_state(self._state_for_label(label))
             label.set_has_settings(label.image_path.split("/")[-1] in self.settings_images)
+            label.set_favorite(label.image_path.split("/")[-1] in self.favorites)
+
+    def set_favorites(self, names):
+        """Replace the favorites (file names) without emitting favorites_changed."""
+        self.favorites = set(names)
+        self.refresh_thumbnail_states()
+
+    def toggle_favorite(self, label):
+        """Flip one photo's favorite status."""
+        name = label.image_path.split("/")[-1]
+        self.favorites ^= {name}
+        label.set_favorite(name in self.favorites)
+        self.favorites_changed.emit()
+
+    def toggle_highlighted_favorites(self):
+        """Mark the highlighted photos as favorites, or unmark them if all already are."""
+        labels = self.highlighted_labels or (
+            {self.selected_label} if self.selected_label else set()
+        )
+        names = {label.image_path.split("/")[-1] for label in labels}
+        if not names:
+            return
+        if names <= self.favorites:
+            self.favorites -= names
+        else:
+            self.favorites |= names
+        self.refresh_thumbnail_states()
+        self.favorites_changed.emit()
+
+    def close_non_favorites(self) -> int:
+        """Close every photo that is not a favorite; return how many were closed."""
+        labels = [
+            label
+            for label in self.image_labels
+            if label.image_path.split("/")[-1] not in self.favorites
+        ]
+        if not labels:
+            return 0
+        selected_closed = self.selected_label in labels
+        self.close_labels(labels)
+        self.highlighted_labels &= set(self.image_labels)
+        if self.image_labels and (selected_closed or self.selected_label is None):
+            self.select_image(self.image_labels[0])
+        return len(labels)
 
     def set_settings_images(self, image_paths):
         """Update which thumbnails are marked as having image settings."""
@@ -291,6 +416,7 @@ class ImageBar(QScrollArea):
         self.clear_images()
         for img_path in sorted(image_paths, key=lambda x: x.split("/")[-1]):
             label = Thumbnail(img_path, self)
+            label.star.on_click = lambda lbl=label: self.toggle_favorite(lbl)
             label.mousePressEvent = lambda event, lbl=label: self.label_mouse_event(event, lbl)
             self.image_layout.addWidget(label)
             self.image_labels.append(label)

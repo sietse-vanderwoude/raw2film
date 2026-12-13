@@ -93,6 +93,13 @@ class SettingsMixin:
             if self.profile_selector.findText(profile) == -1:
                 self.profile_selector.addItem(profile)
         self.sync_thumbnail_settings()
+        if hasattr(self, "image_bar"):
+            self.image_bar.set_favorites(json.loads(self.settings.value("favorites", "[]")))
+
+    def save_favorites(self):
+        """Store the favorites right away, so they survive closing the program."""
+        self.settings.setValue("favorites", json.dumps(sorted(self.image_bar.favorites)))
+        self.settings.sync()
 
     def load_settings_dialogue(self):
         """Prompt for a settings file and load it."""

@@ -88,6 +88,20 @@ class ImageManagementMixin:
                 os.remove(image)
             self.image_bar.close_highlighted()
 
+    def close_non_favorites(self):
+        """Close every open photo that is not marked as a favorite."""
+        if not self.image_bar.image_labels:
+            return
+        if all(
+            path.split("/")[-1] not in self.image_bar.favorites for path in self.image_bar.get_all()
+        ):
+            reply = QMessageBox(self)
+            reply.setText("None of the open images is a favorite. Close them all?")
+            reply.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if reply.exec() != QMessageBox.StandardButton.Yes:
+                return
+        self.image_bar.close_non_favorites()
+
     def delete_profile(self):
         """Delete the selected profile after confirmation."""
         current_profile = self.profile_selector.currentText()
