@@ -226,7 +226,8 @@ class PreviewMixin:
         ) and ("cam" not in processing_args or "lens" not in processing_args):
             cam, lens = utils.find_data(metadata, self.lensfunpy_db)
             if cam or lens:
-                processing_args["cam"] = f"{cam.maker} {cam.model}"
-                processing_args["lens"] = lens.model
+                # Same "None" as stored for a photo whose camera or lens is unknown.
+                processing_args["cam"] = f"{cam.maker} {cam.model}" if cam else "None"
+                processing_args["lens"] = lens.model if lens else "None"
 
         return processing_args, metadata

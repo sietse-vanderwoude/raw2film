@@ -78,7 +78,8 @@ def find_data(metadata, db):
         elif cam is not None:
             cam = None
 
-    return cam, lens
+    # A search that found nothing leaves an empty list behind: report None.
+    return cam or None, lens or None
 
 
 def add_metadata(et, src, metadata, exp_comp):

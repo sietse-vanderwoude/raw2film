@@ -5,9 +5,11 @@ import sys
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from raw2film import utils
 from raw2film.parallel import one_at_a_time
 
 
@@ -115,3 +117,22 @@ def test_library_functions_from_two_threads_do_not_abort():
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("ok")
 
+
+
+class _Database:
+    """A lensfun database that knows the camera but not the lens."""
+
+    def find_cameras(self, make, model, loose_search=True):
+        return [SimpleNamespace(maker=make, model=model)]
+
+    def find_lenses(self, cam, make, model, loose_search=True):
+        return []
+
+
+@pytest.mark.component
+def test_unknown_lens_is_none():
+    """A lens lensfun does not know comes back as None, not as an empty list."""
+    metadata = {"EXIF:Make": "NIKON CORPORATION", "EXIF:Model": "NIKON D700", "EXIF:LensModel": "?"}
+    cam, lens = utils.find_data(metadata, _Database())
+    assert cam.model == "NIKON D700"
+    assert lens is None
