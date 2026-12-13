@@ -16,7 +16,14 @@ from raw2film.ui.copy_paste import (
     extract_settings,
 )
 
-DEFAULTS = {"exp_comp": 0, "tint": 0, "exp_kelvin": 6000, "profile": "Default", "zoom": 1}
+DEFAULTS = {
+    "exp_comp": 0,
+    "tint": 0,
+    "exp_kelvin": 6000,
+    "profile": "Default",
+    "zoom": 1,
+    "film_look": False,
+}
 
 
 @pytest.fixture(scope="module")
@@ -177,12 +184,14 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
         "lens": "B-lens",
         "zoom": 1.3,
         "exp_kelvin": 5500,
+        "film_look": False,
     }
     # An image without settings gets the usual first-edit defaults plus the paste.
     assert window.image_params["c.raf"] == {
         "exp_comp": 1.2,
         "profile": "Ektar",
         "exp_kelvin": 5500,
+        "film_look": False,
     }
     assert window.loaded == ["/photos/a.raf"]
     assert window.saved == 1

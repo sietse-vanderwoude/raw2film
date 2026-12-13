@@ -9,6 +9,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import (
     QFileDialog,
+    QGraphicsOpacityEffect,
     QInputDialog,
     QMessageBox,
 )
@@ -212,6 +213,7 @@ class ImageManagementMixin:
 
     def _ensure_image_metadata(self, src_short, src=None, force=False):
         image_params = self.image_params.setdefault(src_short, {})
+        image_params.setdefault("film_look", self.dflt_img_params["film_look"])
 
         if image_params.get("_metadata_checked") and not force:
             return image_params
@@ -408,6 +410,7 @@ class ImageManagementMixin:
                 ip["profile"] = self.profile_selector.currentText()
             if "exp_kelvin" not in ip:
                 ip["exp_kelvin"] = self.exp_wb.getValue()
+            ip.setdefault("film_look", self.dflt_img_params["film_look"])
             ip[key] = value
 
         if to_metadata:
@@ -418,6 +421,20 @@ class ImageManagementMixin:
             self.update_wb_mode(value)
         self.sync_thumbnail_settings()
         self.parameter_changed()
+
+    def update_film_look_controls(self, film_look: bool):
+        """Fade out and disable the film-only controls for a neutral conversion.
+
+        The theme draws disabled controls like enabled ones, so they are also faded.
+        """
+        for widget in self.film_only_widgets:
+            widget.setEnabled(bool(film_look))
+            if film_look:
+                widget.setGraphicsEffect(None)
+            else:
+                fade = QGraphicsOpacityEffect(widget)
+                fade.setOpacity(0.35)
+                widget.setGraphicsEffect(fade)
 
     def update_wb_mode(self, value):
         """Select a preset or custom mode for a Kelvin white-balance value."""
@@ -477,6 +494,8 @@ class ImageManagementMixin:
         set_safely(self.burn_scale, "setValue", "burn_scale")
 
         set_safely(self.chroma_nr, "setValue", "chroma_nr")
+        set_safely(self.film_look, "setChecked", "film_look")
+        self.update_film_look_controls(self.film_look.isChecked())
 
         if "profile" in image_params:
             self.profile_selector.setCurrentText(image_params["profile"])

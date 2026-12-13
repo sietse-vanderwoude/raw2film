@@ -35,6 +35,12 @@ SETTING_GROUPS: tuple[SettingGroup, ...] = (
             "profile affect every photo that uses it."
         ),
     ),
+    SettingGroup(
+        "film_look",
+        "Film look on/off",
+        ("film_look",),
+        tool_tip="Whether the film look is applied or the photo is a neutral conversion.",
+    ),
     SettingGroup("exposure", "Exposure", ("exp_comp",)),
     SettingGroup("white_balance", "White balance", ("exp_kelvin", "tint")),
     SettingGroup("highlight_burn", "Highlight burn", ("highlight_burn", "burn_scale")),
@@ -197,6 +203,7 @@ class CopyPasteMixin:
             # Same defaults setting_changed fills in for an image's first edit.
             image_params.setdefault("profile", self.profile_selector.currentText())
             image_params.setdefault("exp_kelvin", self.exp_wb.getValue())
+            image_params.setdefault("film_look", self.dflt_img_params["film_look"])
             apply_settings(image_params, self.settings_clipboard)
 
         self.sync_thumbnail_settings()

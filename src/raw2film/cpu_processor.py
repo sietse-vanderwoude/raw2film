@@ -9,7 +9,7 @@ from spectral_film_lut.core.xy_lut import apply_2d_lut
 from spectral_film_lut.film_spectral import FilmSpectral
 from wgpu import get_default_device
 
-from raw2film import effects
+from raw2film import effects, neutral
 from raw2film.effects import add_canvas, chroma_nr_filter
 from raw2film.raw_conversion import CANVAS_MODES, crop_rotate_zoom, raw_to_linear
 from raw2film.utils import (
@@ -358,9 +358,10 @@ class CpuProcessor:
         dye_inhibition: float | None = None,
         max_scale: float | None = 400.0,
         grain_intensity: float = 1.0,
+        film_look: bool = True,
         **_,
     ):
-        """Load and process an image."""
+        """Load and process an image (``film_look=False``: neutral conversion)."""
         # Update textures
         resolution = self.load_image_texture(
             src,
@@ -379,6 +380,108 @@ class CpuProcessor:
             chroma_nr,
             max_scale,
         )
+        if not film_look:
+            # Neutral conversion: same LUT stages, no film effects.
+            self.load_neutral_luts(exp_kelvin, tint, exp_comp, gamma_func, icc_transform)
+            halation = highlight_burn = sharpness = grain = False
+        else:
+            self._load_film_luts(
+                negative_film,
+                print_film,
+                exp_kelvin,
+                tint,
+                exp_comp,
+                push_pull,
+                red_light,
+                green_light,
+                blue_light,
+                projector_kelvin,
+                shadow_comp,
+                sat_adjust,
+                gamma_func,
+                inversion_gamma,
+                idealized_curve,
+                inversion,
+                white_balance,
+                white_clip,
+                icc_transform,
+                color_masking,
+                dye_inhibition,
+            )
+        return self._run_stages(
+            negative_film,
+            frame_width,
+            frame_height,
+            halation,
+            halation_size,
+            halation_green_factor,
+            halation_intensity,
+            highlight_burn,
+            burn_scale,
+            sharpness,
+            sharpening_strength,
+            sharpening_sigma,
+            grain,
+            grain_size,
+            grain_sigma,
+            grain_intensity,
+            canvas_mode,
+            canvas_scale,
+            canvas_ratio,
+            resolution,
+        )
+
+    def load_neutral_luts(self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform):
+        """Load the three LUT stages for the neutral (no film look) conversion."""
+        input_params = {
+            "neutral": True,
+            "exp_kelvin": exp_kelvin,
+            "tint": tint,
+            "exp_comp": exp_comp,
+        }
+        if input_params != self.input_param_dict:
+            self.tex_lut_2d = neutral.input_lut(exp_kelvin, tint, exp_comp)
+            self.input_param_dict = input_params
+
+        if self.curve_param_dict != {"neutral": True}:
+            curve = neutral.density_curve()
+            self.dye_inhibition_active = False
+            self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
+            self.tex_lut_1d = curve
+            self.tex_lut_1d_adjusted = curve
+            self.positive_film = False
+            self.curve_param_dict = {"neutral": True}
+
+        output_params = {"neutral": True, "gamma_func": gamma_func, "icc_transform": icc_transform}
+        if output_params != self.output_param_dict:
+            self.tex_lut_3d = neutral.output_lut(gamma_func, icc_transform)
+            self.output_param_dict = output_params
+
+    def _load_film_luts(
+        self,
+        negative_film,
+        print_film,
+        exp_kelvin,
+        tint,
+        exp_comp,
+        push_pull,
+        red_light,
+        green_light,
+        blue_light,
+        projector_kelvin,
+        shadow_comp,
+        sat_adjust,
+        gamma_func,
+        inversion_gamma,
+        idealized_curve,
+        inversion,
+        white_balance,
+        white_clip,
+        icc_transform,
+        color_masking,
+        dye_inhibition,
+    ):
+        """Load the three LUT stages for the film look."""
         self.load_input_lut(negative_film, exp_kelvin, tint, exp_comp)
         self.load_density_curve_and_masking(negative_film, push_pull, color_masking, dye_inhibition)
         self.load_output_lut(
@@ -401,7 +504,30 @@ class CpuProcessor:
             dye_inhibition,
         )
 
-        # process image
+    def _run_stages(
+        self,
+        negative_film,
+        frame_width,
+        frame_height,
+        halation,
+        halation_size,
+        halation_green_factor,
+        halation_intensity,
+        highlight_burn,
+        burn_scale,
+        sharpness,
+        sharpening_strength,
+        sharpening_sigma,
+        grain,
+        grain_size,
+        grain_sigma,
+        grain_intensity,
+        canvas_mode,
+        canvas_scale,
+        canvas_ratio,
+        resolution,
+    ):
+        """Run the processing stages with the LUTs that are loaded."""
         image = apply_2d_lut(self.tex_input, self.tex_lut_2d)
 
         scale = max(image.shape) / max(frame_width, frame_height)  # pixels per mm

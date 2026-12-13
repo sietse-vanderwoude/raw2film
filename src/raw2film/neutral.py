@@ -1,0 +1,152 @@
+"""Neutral ("no film look") conversion, built from the same three LUT stages as film.
+
+The film pipeline runs: 2D input LUT (scene XYZ -> layer exposure, white balance
+and exposure included), 1D density curve (on log10 exposure), effects, and a 3D
+output LUT (density scaled by 1/4 -> display RGB). This module fills those same
+three stages for a plain conversion, so both processors and every output path
+(preview, export, CPU fallback) can use it without new shaders:
+
+1. Input: white balance with a Bradford chromatic adaptation, a fixed matrix to
+   linear Rec. 709, and a gentle gamut compression. White balance uses the same
+   definition as the film path: grey lit at ``exp_kelvin``/``tint`` comes out
+   neutral, so a setting judged here also stays neutral on film.
+2. Density: a log2 shaper spreading LOG2_RANGE stops evenly over 0..4.
+3. Output: a neutral tone curve (mid grey unchanged, soft highlight shoulder),
+   then the output gamma and the display ICC transform.
+"""
+
+import numpy as np
+from PIL import Image, ImageCms
+from spectral_film_lut.core.color_processing import CCT_to_XYZ
+from spectral_film_lut.core.color_space import GAMMA_FUNCTION_PEAK, GAMMA_FUNCTIONS
+
+from raw2film.data import XYZ_TO_REC709
+
+MID_GREY = 0.18
+LOG2_MIN = np.log2(MID_GREY) - 11.0
+"""Darkest level the shaper keeps apart (11 stops under mid grey)."""
+LOG2_MAX = np.log2(MID_GREY) + 6.0
+"""Brightest level the shaper keeps apart (6 stops over mid grey)."""
+DENSITY_MAX = 4.0
+"""Top of the value range the 3D LUT stage reads (its shader scales by 1/4)."""
+
+SHOULDER_START = 0.45
+"""Display-linear level where highlights start rolling off towards white."""
+
+# ACES-style gamut compression: distance from neutral at which compression starts,
+# the distance that ends up on the gamut edge, and the curve's steepness.
+GAMUT_THRESHOLD = np.array([0.815, 0.803, 0.880])
+GAMUT_LIMIT = np.array([1.147, 1.264, 1.312])
+GAMUT_POWER = 1.2
+
+_BRADFORD = np.array(
+    [
+        [0.8951, 0.2664, -0.1614],
+        [-0.7502, 1.7135, 0.0367],
+        [0.0389, -0.0685, 1.0296],
+    ]
+)
+
+
+def _rec709_white_xyz() -> np.ndarray:
+    """XYZ of Rec. 709 white (D65) with Y = 1."""
+    white = np.linalg.solve(XYZ_TO_REC709.astype(np.float64), np.ones(3))
+    return white / white[1]
+
+
+def input_matrix(exp_kelvin: float, tint: float, exp_comp: float) -> np.ndarray:
+    """Matrix from scene XYZ to white-balanced, exposed linear Rec. 709."""
+    # Same grey as the film path's (Y = 0.18): tint is added in Oklab, so the
+    # white point's chromaticity depends on the level it is computed at.
+    grey = np.asarray(CCT_to_XYZ(exp_kelvin, MID_GREY, tint), dtype=np.float64).reshape(3)
+    source_white = grey / grey[1]
+    target_white = _rec709_white_xyz()
+    source_cone = _BRADFORD @ source_white
+    target_cone = _BRADFORD @ target_white
+    adaptation = np.linalg.inv(_BRADFORD) @ np.diag(target_cone / source_cone) @ _BRADFORD
+    matrix = XYZ_TO_REC709.astype(np.float64) @ adaptation
+    # Grey at the white balance (Y = 0.18) lands on 0.18 * 2^exp_comp in every channel.
+    grey_rgb = matrix @ grey
+    return matrix * (MID_GREY * 2.0**exp_comp / grey_rgb.mean())
+
+
+def gamut_compress(rgb: np.ndarray) -> np.ndarray:
+    """Pull colours outside Rec. 709 gently back inside, keeping their hue.
+
+    Works on ratios to the largest channel, so it scales with brightness (as
+    the 2D LUT stage requires). Colours far outside are clipped afterwards.
+    """
+    rgb = np.asarray(rgb, dtype=np.float64)
+    achromatic = rgb.max(axis=-1, keepdims=True)
+    safe = np.where(achromatic > 0, achromatic, 1.0)
+    distance = np.where(achromatic > 0, (achromatic - rgb) / safe, 0.0)
+
+    t, limit, p = GAMUT_THRESHOLD, GAMUT_LIMIT, GAMUT_POWER
+    scale = (limit - t) / (((1 - t) / (limit - t)) ** -p - 1) ** (1 / p)
+    over = np.maximum(distance - t, 0.0)
+    compressed = np.where(distance > t, t + over / (1 + (over / scale) ** p) ** (1 / p), distance)
+    result = achromatic - compressed * achromatic
+    return np.where(achromatic > 0, np.maximum(result, 0.0), 0.0)
+
+
+def input_lut(exp_kelvin: float, tint: float, exp_comp: float, size: int = 129) -> np.ndarray:
+    """2D chromaticity LUT for the input stage (see ``shaders/lut_2d.wgsl``).
+
+    Entry [i, j] is the output for the chromaticity x = i/(size-1),
+    y = j/(size-1) at X + Y + Z = 1; the stage multiplies by X + Y + Z.
+    """
+    matrix = input_matrix(exp_kelvin, tint, exp_comp)
+    coords = np.linspace(0.0, 1.0, size)
+    x, y = np.meshgrid(coords, coords, indexing="ij")
+    xyz = np.stack((x, y, 1.0 - x - y), axis=-1)
+    rgb = xyz @ matrix.T
+    return gamut_compress(rgb).astype(np.float32)
+
+
+def density_curve(size: int = 1024) -> np.ndarray:
+    """1D curve for the density stage: log10 input -> 0..DENSITY_MAX, linear in stops.
+
+    Shape (4, size): row 0 holds the log10 positions, rows 1-3 the outputs.
+    """
+    log2_values = np.linspace(LOG2_MIN, LOG2_MAX, size)
+    output = (log2_values - LOG2_MIN) / (LOG2_MAX - LOG2_MIN) * DENSITY_MAX
+    return np.vstack((log2_values * np.log10(2.0), output, output, output)).astype(np.float32)
+
+
+def shaper_to_linear(value: np.ndarray) -> np.ndarray:
+    """Undo the density stage: 0..DENSITY_MAX back to scene-linear values."""
+    return 2.0 ** (LOG2_MIN + np.asarray(value) / DENSITY_MAX * (LOG2_MAX - LOG2_MIN))
+
+
+def tone_curve(linear: np.ndarray) -> np.ndarray:
+    """Neutral tone curve: unchanged up to SHOULDER_START, then a soft roll-off to 1.
+
+    The shoulder continues the straight part with the same slope, so there is no
+    visible kink, and approaches white instead of clipping.
+    """
+    linear = np.maximum(np.asarray(linear, dtype=np.float64), 0.0)
+    k = SHOULDER_START
+    shoulder = k + (1 - k) * (1 - np.exp(-(linear - k) / (1 - k)))
+    return np.where(linear <= k, linear, shoulder)
+
+
+def apply_icc_to_lut(lut: np.ndarray, icc_transform) -> np.ndarray:
+    """Apply a display ICC transform to a 3D LUT, as the film output LUT does."""
+    if icc_transform is None:
+        return lut
+    lut_u8 = (np.clip(lut, 0, 1) * 255).astype(np.uint8)
+    shape = lut_u8.shape
+    image = Image.fromarray(lut_u8.reshape(shape[0], -1, shape[-1]))
+    ImageCms.applyTransform(image, icc_transform, inPlace=True)
+    return (np.array(image, np.uint8).reshape(shape) / 255.0).astype(np.float32)
+
+
+def output_lut(gamma_func: str = "sRGB", icc_transform=None, size: int = 65) -> np.ndarray:
+    """3D LUT for the output stage: shaper values -> encoded display RGB."""
+    values = np.linspace(0.0, DENSITY_MAX, size)
+    peak = GAMMA_FUNCTION_PEAK.get(gamma_func, 1.0)
+    encode = GAMMA_FUNCTIONS.get(gamma_func, GAMMA_FUNCTIONS["sRGB"])
+    channel = np.clip(encode(tone_curve(shaper_to_linear(values)) * peak), 0.0, 1.0)
+    r, g, b = np.meshgrid(channel, channel, channel, indexing="ij")
+    lut = np.stack((r, g, b), axis=-1).astype(np.float32)
+    return apply_icc_to_lut(lut, icc_transform)

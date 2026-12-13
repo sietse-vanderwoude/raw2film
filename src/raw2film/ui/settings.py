@@ -85,6 +85,7 @@ class SettingsMixin:
         """Restore profile and image settings from persistent QSettings."""
         self.profile_params = json.loads(self.settings.value("profile_params", "{}"))
         self.image_params = json.loads(self.settings.value("image_params", "{}"))
+        self.migrate_image_params(self.image_params)
         for params in self.image_params.values():
             params.pop("_metadata_checked", None)
 
@@ -109,6 +110,7 @@ class SettingsMixin:
         """Merge saved settings from a JSON file into the current session."""
         with open(filename) as f:
             complete_dict = json.load(f)
+        self.migrate_image_params(complete_dict["image_params"])
         self.image_params = {**complete_dict["image_params"], **self.image_params}
         self.profile_params = {**complete_dict["profile_params"], **self.profile_params}
         for params in self.image_params.values():
@@ -117,6 +119,17 @@ class SettingsMixin:
             if self.profile_selector.findText(profile) == -1:
                 self.profile_selector.addItem(profile)
         self.sync_thumbnail_settings()
+
+    @staticmethod
+    def migrate_image_params(image_params: dict) -> dict:
+        """Bring image settings saved by older versions up to date, in place.
+
+        Settings from before the "film_look" option always had the film look, so
+        they keep it. Newer settings always store the value explicitly.
+        """
+        for params in image_params.values():
+            params.setdefault("film_look", True)
+        return image_params
 
     def _strip_internal_image_params(self, image_params):
         """Remove runtime-only image metadata before saving settings."""
@@ -413,7 +426,7 @@ class SettingsMixin:
 
         # Ensure an entry exists for this image
         if src_short not in self.image_params:
-            self.image_params[src_short] = {}
+            self.image_params[src_short] = {"film_look": self.dflt_img_params["film_look"]}
 
         # Load metadata and try to find camera/lens
         metadata = load_metadata(src)

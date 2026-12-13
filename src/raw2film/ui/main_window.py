@@ -197,7 +197,11 @@ class MainWindow(
             "flip": False,
             "tint": 0,
             "chroma_nr": 0,
+            "film_look": False,
         }
+        """Defaults for a photo without settings. New photos start as a neutral
+        conversion; photos saved before "film_look" existed keep the film look
+        (see ``SettingsMixin.migrate_image_params``)."""
 
         self._create_controls(
             filmstock_info,
@@ -208,6 +212,13 @@ class MainWindow(
             advanced_printing_group,
             canvas_group,
         )
+        self.film_only_widgets = (
+            profile_settings_group,
+            film_effects_group,
+            advanced_printing_group,
+            self.highlight_burn,
+        )
+        """Controls that only affect the film look, greyed out without it."""
         self._connect_controls()
         self.setCentralWidget(page_splitter)
 

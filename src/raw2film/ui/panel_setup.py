@@ -62,6 +62,16 @@ class PanelSetupMixin:
             "(1-9: select profile)",
         )
 
+        self.film_look = QCheckBox()
+        """Apply the film look; unchecked gives a neutral conversion."""
+        film_look_tip = (
+            "Apply the film profile's look (stocks, grain, halation, sharpness,\n"
+            "highlight burn). Unchecked gives a neutral conversion with the same\n"
+            "white balance and exposure, handy for judging them, and exports it."
+        )
+        self.film_look.setToolTip(film_look_tip)
+        basic_settings_group.add_option(self.film_look, "Film look", tool_tip=film_look_tip)
+
         self.lensfunpy_db = lensfunpy.Database()
         self.cameras = {
             camera.maker + " " + camera.model: camera for camera in self.lensfunpy_db.cameras

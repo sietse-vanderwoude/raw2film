@@ -16,7 +16,7 @@ from spectral_film_lut.film_spectral import FilmSpectral
 from spectral_film_lut.ui.grain_generation import grain_kernel
 from wgpu import TextureUsage, get_default_device
 
-from raw2film import effects
+from raw2film import effects, neutral
 from raw2film.effects import (
     chroma_nr_filter,
     compute_halation_kernel,
@@ -1731,9 +1731,10 @@ class GpuProcessor:
         cache: bool = True,
         color_masking: float | None = None,
         dye_inhibition: float | None = None,
+        film_look: bool = True,
         **kwargs,
     ):
-        """Load and process an image."""
+        """Load and process an image (``film_look=False``: neutral conversion)."""
         self.load_image_texture(
             src,
             cam,
@@ -1825,6 +1826,7 @@ class GpuProcessor:
         burn_scale: float = 50.0,
         color_masking: float | None = None,
         dye_inhibition: float | None = None,
+        film_look: bool = True,
         **_,
     ):
         """Process an image using pre-loaded CPU data."""
@@ -1881,8 +1883,110 @@ class GpuProcessor:
         burn_scale,
         color_masking,
         dye_inhibition,
+        film_look=True,
     ):
         """Execute the shared WebGPU rendering pipeline passes."""
+        if not film_look:
+            # Neutral conversion: same LUT stages, no film effects.
+            self.load_neutral_luts(exp_kelvin, tint, exp_comp, gamma_func, icc_transform)
+            halation = highlight_burn = sharpness = grain = False
+        else:
+            self._load_film_luts(
+                negative_film,
+                print_film,
+                exp_kelvin,
+                tint,
+                exp_comp,
+                push_pull,
+                highlight_burn,
+                red_light,
+                green_light,
+                blue_light,
+                projector_kelvin,
+                shadow_comp,
+                sat_adjust,
+                gamma_func,
+                inversion_gamma,
+                idealized_curve,
+                inversion,
+                white_balance,
+                white_clip,
+                icc_transform,
+                color_masking,
+                dye_inhibition,
+            )
+        return self._run_passes(
+            negative_film,
+            grain_size,
+            grain_sigma,
+            dst_texture,
+            histogram_texture,
+            frame_width,
+            frame_height,
+            halation_intensity,
+            halation,
+            halation_size,
+            halation_green_factor,
+            sharpness,
+            sharpening_strength,
+            sharpening_sigma,
+            grain,
+            highlight_burn,
+            burn_scale,
+        )
+
+    def load_neutral_luts(self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform):
+        """Load the three LUT stages for the neutral (no film look) conversion."""
+        input_params = {
+            "neutral": True,
+            "exp_kelvin": exp_kelvin,
+            "tint": tint,
+            "exp_comp": exp_comp,
+        }
+        if input_params != self.input_param_dict:
+            self._ensure_lut_2d(neutral.input_lut(exp_kelvin, tint, exp_comp))
+            self.input_param_dict = input_params
+
+        curve_params = {"neutral": True}
+        if curve_params != self.curve_param_dict:
+            curve = neutral.density_curve()
+            self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
+            self._ensure_lut_1d(curve, True)
+            self._ensure_lut_1d(curve, False, adjusted=True)
+            self._ensure_dye_inhibition_matrix(self.dye_inhibition_matrix, np.zeros(3), False)
+            self.curve_param_dict = curve_params
+
+        output_params = {"neutral": True, "gamma_func": gamma_func, "icc_transform": icc_transform}
+        if output_params != self.output_param_dict:
+            self._ensure_lut_3d(neutral.output_lut(gamma_func, icc_transform))
+            self.output_param_dict = output_params
+
+    def _load_film_luts(
+        self,
+        negative_film,
+        print_film,
+        exp_kelvin,
+        tint,
+        exp_comp,
+        push_pull,
+        highlight_burn,
+        red_light,
+        green_light,
+        blue_light,
+        projector_kelvin,
+        shadow_comp,
+        sat_adjust,
+        gamma_func,
+        inversion_gamma,
+        idealized_curve,
+        inversion,
+        white_balance,
+        white_clip,
+        icc_transform,
+        color_masking,
+        dye_inhibition,
+    ):
+        """Load the three LUT stages for the film look."""
         self.load_input_lut(negative_film, exp_kelvin, tint, exp_comp)
         self.load_density_curve_and_masking(
             negative_film,
@@ -1911,6 +2015,27 @@ class GpuProcessor:
             dye_inhibition,
         )
 
+    def _run_passes(
+        self,
+        negative_film,
+        grain_size,
+        grain_sigma,
+        dst_texture,
+        histogram_texture,
+        frame_width,
+        frame_height,
+        halation_intensity,
+        halation,
+        halation_size,
+        halation_green_factor,
+        sharpness,
+        sharpening_strength,
+        sharpening_sigma,
+        grain,
+        highlight_burn,
+        burn_scale,
+    ):
+        """Run the GPU passes with the LUTs that are loaded."""
         scale = max(self.pipeline_resolution) / max(frame_width, frame_height)
         ping_pong_tex = [self.tex_a, self.tex_b]
         idx = 1
