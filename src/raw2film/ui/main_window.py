@@ -199,9 +199,11 @@ class MainWindow(
             "chroma_nr": 0,
             "luma_nr": 0,
             "film_look": False,
+            "camera_exposure": True,
         }
         """Defaults for a photo without settings. New photos start as a neutral
-        conversion; photos saved before "film_look" existed keep the film look
+        conversion at the camera's exposure; photos saved before these options
+        existed keep the film look and auto exposure
         (see ``SettingsMixin.migrate_image_params``)."""
 
         self._create_controls(

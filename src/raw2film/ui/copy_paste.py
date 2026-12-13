@@ -40,7 +40,13 @@ SETTING_GROUPS: tuple[SettingGroup, ...] = (
         ("film_look",),
         tool_tip="Whether the film look is applied or the photo is a neutral conversion.",
     ),
-    SettingGroup("exposure", "Exposure", ("exp_comp",)),
+    SettingGroup(
+        "exposure",
+        "Exposure",
+        ("exp_comp", "camera_exposure"),
+        tool_tip="Exposure compensation, and whether it starts from the camera's\n"
+        "exposure or raw2film's auto exposure.",
+    ),
     SettingGroup("white_balance", "White balance", ("exp_kelvin", "tint")),
     SettingGroup("highlight_burn", "Highlight burn", ("highlight_burn", "burn_scale")),
     SettingGroup("rotate_flip", "Rotate 90° and flip", ("rotate_times", "flip")),
@@ -205,7 +211,7 @@ class CopyPasteMixin:
             # Same defaults setting_changed fills in for an image's first edit.
             image_params.setdefault("profile", self.dflt_img_params["profile"])
             self.ensure_white_balance(image_params, src)
-            image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+            self.new_photo_defaults(image_params)
             apply_settings(image_params, self.settings_clipboard)
             if image_params.get("profile_overrides") == {}:
                 image_params.pop("profile_overrides")

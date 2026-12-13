@@ -163,9 +163,27 @@ class PreviewMixin:
         self.image.setToolTip(src)
 
     def add_camera_curve(self, processing_args, src):
-        """Match a neutral conversion to the camera's own rendering of the photo."""
-        if not processing_args.get("film_look", True):
-            processing_args["camera_curve"] = camera_match.camera_curve(src)
+        """Apply the camera's exposure, and its tone curve for a neutral conversion.
+
+        Both conversions start from raw2film's auto exposure. With
+        "camera_exposure", the film look gets the camera's exposure added; the
+        neutral conversion's fitted curve already contains it, and without the
+        option that curve is moved back to auto exposure.
+        """
+        use_camera = processing_args.get("camera_exposure", False)
+        if processing_args.get("film_look", True):
+            if use_camera:
+                shift = camera_match.camera_exposure(src)
+                processing_args["exp_comp"] = processing_args.get("exp_comp", 0.0) + shift
+            return
+        match = camera_match.camera_match(src)
+        if match is None:
+            processing_args["camera_curve"] = None
+            return
+        curve, shift = match
+        if not use_camera:
+            curve = camera_match.shift_curve(curve, -shift)
+        processing_args["camera_curve"] = curve
 
     def setup_image_params(self, src, full_src=None):
         """Merge default and saved parameters for an image."""

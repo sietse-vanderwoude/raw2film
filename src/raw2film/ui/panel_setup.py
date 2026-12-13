@@ -314,6 +314,18 @@ class PanelSetupMixin:
             "(Down: decrease exposure)",
         )
 
+        self.camera_exposure = QCheckBox()
+        camera_exposure_tip = (
+            "Start from the camera's own exposure, measured from the JPEG in the\n"
+            "raw file, so a dark shot stays dark (with and without film look).\n"
+            "Off: raw2film's auto exposure, which brings every photo to an\n"
+            "average brightness. Photos without an embedded JPEG always use it."
+        )
+        self.camera_exposure.setToolTip(camera_exposure_tip)
+        basic_settings_group.add_option(
+            self.camera_exposure, "Camera exposure", tool_tip=camera_exposure_tip
+        )
+
         self.wb_modes = {
             "As shot": None,
             "Default": 6000,

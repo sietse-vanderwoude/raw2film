@@ -111,3 +111,13 @@ def test_curve_interpolation_is_monotone_between_points():
     assert np.all(np.diff(values) >= 0)
     assert values.min() >= 0
     assert values.max() <= 1
+
+
+def test_shifted_curve_renders_a_brighter_scene():
+    """Moving a curve by some stops equals feeding it a scene that much brighter."""
+    curve = tuple(neutral.camera_like_curve(2.0 ** (neutral.CURVE_LOG2 - 1.5)))
+    moved = camera_match.shift_curve(curve, 2.0)
+    x = np.array([0.18 / 8, 0.18, 0.18 * 2])
+    assert neutral.tone_curve(x, moved) == pytest.approx(
+        neutral.tone_curve(x * 4.0, curve), rel=1e-3
+    )

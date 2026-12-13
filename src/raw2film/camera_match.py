@@ -284,18 +284,35 @@ def _camera_curve_cached(path: str, _mtime: float):
     pairs = measure(scene, rendering, full_size)
     if pairs is None:
         return None
-    curve, _shift = fit_curve(*pairs)
-    return curve
+    return fit_curve(*pairs)
 
 
-def camera_curve(path: str):
-    """Tone curve matching the camera's rendering of a raw file, or None.
+def camera_match(path: str):
+    """(curve, exposure shift in stops) matching the camera's rendering, or None.
 
-    None (use the fixed camera-like curve on auto exposure) when the file has no
-    usable embedded rendering.
+    None when the file has no usable embedded rendering: then the fixed
+    camera-like curve on auto exposure is used.
     """
     try:
         return _camera_curve_cached(path, os.path.getmtime(path))
     except Exception:
         logger.warning("Could not match the camera rendering of %s", path, exc_info=True)
         return None
+
+
+def shift_curve(curve, stops: float) -> tuple[float, ...]:
+    """Return the same curve for a scene ``stops`` brighter (values at CURVE_LOG2)."""
+    moved = neutral.tone_curve(2.0 ** (neutral.CURVE_LOG2 + stops), curve)
+    return tuple(float(v) for v in moved)
+
+
+def camera_curve(path: str):
+    """Tone curve matching the camera's rendering of a raw file, or None."""
+    match = camera_match(path)
+    return None if match is None else match[0]
+
+
+def camera_exposure(path: str) -> float:
+    """Return the stops from raw2film's auto exposure to the camera's (0 if unknown)."""
+    match = camera_match(path)
+    return 0.0 if match is None else match[1]

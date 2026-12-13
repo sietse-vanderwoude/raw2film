@@ -125,10 +125,13 @@ class SettingsMixin:
         """Bring image settings saved by older versions up to date, in place.
 
         Settings from before the "film_look" option always had the film look, so
-        they keep it. Newer settings always store the value explicitly.
+        they keep it. Before "camera_exposure", the film look used raw2film's auto
+        exposure and the neutral conversion the camera's, so each keeps its own.
+        Newer settings always store both explicitly.
         """
         for params in image_params.values():
             params.setdefault("film_look", True)
+            params.setdefault("camera_exposure", not params["film_look"])
         return image_params
 
     def _strip_internal_image_params(self, image_params):
@@ -426,7 +429,7 @@ class SettingsMixin:
 
         # Ensure an entry exists for this image
         if src_short not in self.image_params:
-            self.image_params[src_short] = {"film_look": self.dflt_img_params["film_look"]}
+            self.image_params[src_short] = self.new_photo_defaults({})
 
         # Load metadata and try to find camera/lens
         metadata = load_metadata(src)

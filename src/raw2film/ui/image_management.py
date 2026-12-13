@@ -219,7 +219,7 @@ class ImageManagementMixin:
 
     def _ensure_image_metadata(self, src_short, src=None, force=False):
         image_params = self.image_params.setdefault(src_short, {})
-        image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+        self.new_photo_defaults(image_params)
 
         if image_params.get("_metadata_checked") and not force:
             return image_params
@@ -319,6 +319,12 @@ class ImageManagementMixin:
                 del self._raw_image_cache[next(iter(self._raw_image_cache))]
         return self._raw_image_cache[cache_key]
 
+    def new_photo_defaults(self, image_params: dict) -> dict:
+        """Set what every photo stores from its first edit (see migrate_image_params)."""
+        for key in ("film_look", "camera_exposure"):
+            image_params.setdefault(key, self.dflt_img_params[key])
+        return image_params
+
     def as_shot_white_balance(self, src):
         """Return the camera's white balance of a photo as (Kelvin, Tint)."""
         return white_balance.as_shot_white_balance(src)
@@ -349,7 +355,7 @@ class ImageManagementMixin:
         for src in targets:
             image_params = self.image_params.setdefault(src.split("/")[-1], {})
             image_params.setdefault("profile", self.dflt_img_params["profile"])
-            image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+            self.new_photo_defaults(image_params)
             image_params["exp_kelvin"], image_params["tint"] = self.as_shot_white_balance(src)
         if current is not None:
             params = self.image_params[current.split("/")[-1]]
@@ -402,7 +408,7 @@ class ImageManagementMixin:
                 image_params = self.image_params.setdefault(src.split("/")[-1], {})
                 image_params.setdefault("profile", self.dflt_img_params["profile"])
                 self.ensure_white_balance(image_params, src)
-                image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+                self.new_photo_defaults(image_params)
                 saved = self.setup_profile_params(image_params["profile"])
                 overrides = image_params.setdefault("profile_overrides", {})
                 if key in saved and saved[key] == value:
@@ -471,7 +477,7 @@ class ImageManagementMixin:
             if "profile" not in ip:
                 ip["profile"] = self.dflt_img_params["profile"]
             self.ensure_white_balance(ip, src)
-            ip.setdefault("film_look", self.dflt_img_params["film_look"])
+            self.new_photo_defaults(ip)
             if key == "profile" and ip.get("profile") != value:
                 # Picking another profile applies it cleanly, like a preset.
                 ip.pop("profile_overrides", None)
@@ -635,6 +641,7 @@ class ImageManagementMixin:
         set_safely(self.chroma_nr, "setValue", "chroma_nr")
         set_safely(self.luma_nr, "setValue", "luma_nr")
         set_safely(self.film_look, "setChecked", "film_look")
+        set_safely(self.camera_exposure, "setChecked", "camera_exposure")
         self.update_film_look_controls(self.film_look.isChecked())
 
         if "profile" in image_params:

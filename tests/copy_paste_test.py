@@ -24,6 +24,7 @@ DEFAULTS = {
     "profile": "Default",
     "zoom": 1,
     "film_look": False,
+    "camera_exposure": True,
 }
 
 
@@ -59,15 +60,21 @@ def test_camera_and_lens_not_copied_by_default():
 def test_extract_only_chosen_groups():
     """Only the keys of the checked groups are copied."""
     source = {"exp_comp": 1.5, "tint": 3, "exp_kelvin": 5200, "zoom": 1.4, "cam": "X"}
+    source["camera_exposure"] = False
     settings = extract_settings(source, DEFAULTS, ["exposure", "white_balance"])
-    assert settings == {"exp_comp": 1.5, "exp_kelvin": 5200, "tint": 3}
+    assert settings == {
+        "exp_comp": 1.5,
+        "camera_exposure": False,
+        "exp_kelvin": 5200,
+        "tint": 3,
+    }
 
 
 @pytest.mark.component
 def test_extract_falls_back_to_defaults():
     """An untouched setting on the source copies its default value."""
     settings = extract_settings({}, DEFAULTS, ["exposure"])
-    assert settings == {"exp_comp": 0}
+    assert settings == {"exp_comp": 0, "camera_exposure": True}
 
 
 @pytest.mark.component
@@ -125,6 +132,7 @@ class _FakeWindow(CopyPasteMixin):
     """Minimal stand-in for the main window state the mixin uses."""
 
     ensure_white_balance = ImageManagementMixin.ensure_white_balance
+    new_photo_defaults = ImageManagementMixin.new_photo_defaults
 
     def as_shot_white_balance(self, src):
         return AS_SHOT[src.split("/")[-1]]
@@ -188,6 +196,7 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
     window.copy_settings_dialog()
     assert window.settings_clipboard == {
         "exp_comp": 1.2,
+        "camera_exposure": True,
         "profile": "Ektar",
         "profile_overrides": {},
     }
@@ -202,6 +211,7 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
         "exp_kelvin": 5300,
         "tint": -0.04,
         "film_look": False,
+        "camera_exposure": True,
     }
     # An image without settings gets the usual first-edit defaults plus the paste,
     # including its own as-shot white balance.
@@ -211,6 +221,7 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
         "exp_kelvin": 4800,
         "tint": 0.2,
         "film_look": False,
+        "camera_exposure": True,
     }
     assert window.loaded == ["/photos/a.raf"]
     assert window.saved == 1

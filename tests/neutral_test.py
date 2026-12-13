@@ -112,7 +112,15 @@ def test_16_bit_intermediate_does_not_comb_the_histogram():
 @pytest.mark.component
 def test_migration_keeps_film_look_for_old_settings():
     """Settings saved before the option keep the film look; newer values are kept."""
-    params = {"old.raf": {"exp_comp": 1}, "new.raf": {"film_look": False}}
+    params = {
+        "old.raf": {"exp_comp": 1},
+        "new.raf": {"film_look": True, "camera_exposure": True},
+        "neutral.raf": {"film_look": False},
+    }
     SettingsMixin.migrate_image_params(params)
     assert params["old.raf"]["film_look"] is True
-    assert params["new.raf"]["film_look"] is False
+    assert params["new.raf"]["film_look"] is True
+    # Older film photos keep auto exposure, older neutral ones the camera's.
+    assert params["old.raf"]["camera_exposure"] is False
+    assert params["neutral.raf"]["camera_exposure"] is True
+    assert params["new.raf"]["camera_exposure"] is True

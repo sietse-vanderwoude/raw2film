@@ -101,6 +101,7 @@ class SignalSetupMixin:
         self.update_profile_button.clicked.connect(self.update_profile)
         self.revert_profile_button.clicked.connect(self.revert_to_profile)
         self.film_look.toggled.connect(lambda x: self.setting_changed(x, "film_look"))
+        self.camera_exposure.toggled.connect(lambda x: self.setting_changed(x, "camera_exposure"))
         self.film_look.toggled.connect(self.update_film_look_controls)
         self.lens_correction.stateChanged.connect(
             lambda x: self.setting_changed(x, "lens_correction")
