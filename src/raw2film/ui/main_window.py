@@ -222,6 +222,7 @@ class MainWindow(
             self.highlight_burn,
         )
         """Controls that only affect the film look, greyed out without it."""
+        self.setup_film_look_fades()
         self._connect_controls()
         self.setCentralWidget(page_splitter)
 

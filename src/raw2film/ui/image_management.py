@@ -568,19 +568,32 @@ class ImageManagementMixin:
         self.update_profile_button.setEnabled(modified)
         self.revert_profile_button.setEnabled(modified)
 
+    def setup_film_look_fades(self):
+        """Give each film-only control its fade effect, once (off until needed).
+
+        The effects are created here only and then switched on and off:
+        replacing them on every photo switch (as before) deleted and rebuilt
+        them while their sliders were animating, which crashed the program
+        when stepping through photos with the arrow keys.
+        """
+        self._film_look_fades = []
+        for widget in self.film_only_widgets:
+            fade = QGraphicsOpacityEffect(widget)
+            fade.setOpacity(0.35)
+            fade.setEnabled(False)
+            widget.setGraphicsEffect(fade)
+            self._film_look_fades.append(fade)
+
     def update_film_look_controls(self, film_look: bool):
         """Fade out and disable the film-only controls for a neutral conversion.
 
         The theme draws disabled controls like enabled ones, so they are also faded.
         """
-        for widget in self.film_only_widgets:
-            widget.setEnabled(bool(film_look))
-            if film_look:
-                widget.setGraphicsEffect(None)
-            else:
-                fade = QGraphicsOpacityEffect(widget)
-                fade.setOpacity(0.35)
-                widget.setGraphicsEffect(fade)
+        film_look = bool(film_look)
+        for widget, fade in zip(self.film_only_widgets, self._film_look_fades, strict=True):
+            widget.setEnabled(film_look)
+            if fade.isEnabled() == film_look:
+                fade.setEnabled(not film_look)
 
     def update_wb_mode(self, _value=None):
         """Show which preset, if any, the current photo's white balance matches."""
