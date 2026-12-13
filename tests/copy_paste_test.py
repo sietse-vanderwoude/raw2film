@@ -15,6 +15,7 @@ from raw2film.ui.copy_paste import (
     default_group_names,
     extract_settings,
 )
+from raw2film.ui.image_management import ImageManagementMixin
 
 DEFAULTS = {
     "exp_comp": 0,
@@ -117,8 +118,16 @@ class _FakeSettings(dict):
         self[key] = value
 
 
+AS_SHOT = {"a.raf": (5100, 0.12), "b.raf": (5300, -0.04), "c.raf": (4800, 0.2)}
+
+
 class _FakeWindow(CopyPasteMixin):
     """Minimal stand-in for the main window state the mixin uses."""
+
+    ensure_white_balance = ImageManagementMixin.ensure_white_balance
+
+    def as_shot_white_balance(self, src):
+        return AS_SHOT[src.split("/")[-1]]
 
     def __init__(self, current, highlighted, image_params):
         self.image_bar = SimpleNamespace(
@@ -190,14 +199,17 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
         "profile": "Ektar",
         "lens": "B-lens",
         "zoom": 1.3,
-        "exp_kelvin": 5500,
+        "exp_kelvin": 5300,
+        "tint": -0.04,
         "film_look": False,
     }
-    # An image without settings gets the usual first-edit defaults plus the paste.
+    # An image without settings gets the usual first-edit defaults plus the paste,
+    # including its own as-shot white balance.
     assert window.image_params["c.raf"] == {
         "exp_comp": 1.2,
         "profile": "Ektar",
-        "exp_kelvin": 5500,
+        "exp_kelvin": 4800,
+        "tint": 0.2,
         "film_look": False,
     }
     assert window.loaded == ["/photos/a.raf"]
@@ -261,3 +273,15 @@ def test_pasting_a_profile_carries_its_unsaved_changes(monkeypatch):
         assert window.image_params[name]["profile_overrides"] == {"sat_adjust": 0.8}
     window.image_params["b.raf"]["profile_overrides"]["sat_adjust"] = 0.5
     assert window.image_params["c.raf"]["profile_overrides"] == {"sat_adjust": 0.8}
+
+
+@pytest.mark.component
+def test_copying_an_unedited_white_balance_copies_as_shot(monkeypatch):
+    """A photo without a stored white balance copies its as-shot one."""
+    monkeypatch.setattr(copy_paste, "CopySettingsDialog", _accepting_dialog(["white_balance"]))
+    window = _FakeWindow("/photos/a.raf", ["/photos/b.raf"], {"a.raf": {"exp_comp": 1}})
+    window.copy_settings_dialog()
+    assert window.settings_clipboard == {"exp_kelvin": 5100, "tint": 0.12}
+    window.paste_settings()
+    assert window.image_params["b.raf"]["exp_kelvin"] == 5100
+    assert window.image_params["b.raf"]["tint"] == 0.12

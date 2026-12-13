@@ -164,7 +164,9 @@ class PreviewMixin:
     def setup_image_params(self, src, full_src=None):
         """Merge default and saved parameters for an image."""
         src_short = src.split("/")[-1]
-        image_params = {**self.dflt_img_params, **self.image_params[src_short]}
+        image_params = {**self.dflt_img_params, **self.image_params.get(src_short, {})}
+        if full_src is not None and "exp_kelvin" not in self.image_params.get(src_short, {}):
+            image_params["exp_kelvin"], image_params["tint"] = self.as_shot_white_balance(full_src)
 
         return image_params
 
@@ -175,11 +177,8 @@ class PreviewMixin:
         src_short = src.split("/")[-1]
 
         # Parameter extraction
-        image_args = (
-            self.setup_image_params(src_short, src)
-            if src_short in self.image_params
-            else self.dflt_img_params
-        )
+        # Photos never opened still get their as-shot white balance.
+        image_args = self.setup_image_params(src_short, src)
         profile_args = self.setup_profile_params(image_args["profile"], src)
         processing_args = {**self.dflt_prf_params, **image_args, **profile_args}
 

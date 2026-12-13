@@ -43,6 +43,11 @@ class SignalSetupMixin:
             )
 
         create_shortcut(
+            "Shift+A",
+            lambda: self.wb_mode.setCurrentText("As shot"),
+            "Set white balance: As shot",
+        )
+        create_shortcut(
             "Shift+D",
             lambda: self.wb_mode.setCurrentText("Daylight"),
             "Set white balance: Daylight",

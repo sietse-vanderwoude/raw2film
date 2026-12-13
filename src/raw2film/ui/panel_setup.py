@@ -315,6 +315,7 @@ class PanelSetupMixin:
         )
 
         self.wb_modes = {
+            "As shot": None,
             "Default": 6000,
             "Daylight": 5500,
             "Cloudy": 6500,
@@ -330,7 +331,9 @@ class PanelSetupMixin:
             "WB",
             "Daylight",
             self.wb_mode.setCurrentText,
-            tool_tip="Select preset white balance.\n"
+            tool_tip="Select preset white balance. As shot is the camera's own\n"
+            "white balance, which new photos start with.\n"
+            "(Shift+A: as shot)\n"
             "(Shift+D: daylight)\n"
             "(Shift+C: cloudy)\n"
             "(Shift+S: shade)\n"

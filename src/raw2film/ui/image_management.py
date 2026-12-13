@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 from spectral_film_lut.ui.widgets.controls import CoreGradientSlider
 
-from raw2film import __version__, data, effects, utils
+from raw2film import __version__, data, effects, utils, white_balance
 from raw2film.raw_conversion import raw_to_linear
 from raw2film.utils import load_metadata
 
@@ -275,8 +275,7 @@ class ImageManagementMixin:
         if "profile" not in self.image_params[src_short]:
             # A photo without settings starts on the default profile.
             self.image_params[src_short]["profile"] = self.dflt_img_params["profile"]
-        if "exp_kelvin" not in self.image_params[src_short]:
-            self.image_params[src_short]["exp_kelvin"] = self.exp_wb.getValue()
+        self.ensure_white_balance(self.image_params[src_short], src)
         self.load_image_params(src_short, src)
 
         # Emit info update for the image info widget
@@ -320,11 +319,47 @@ class ImageManagementMixin:
                 del self._raw_image_cache[next(iter(self._raw_image_cache))]
         return self._raw_image_cache[cache_key]
 
+    def as_shot_white_balance(self, src):
+        """Return the camera's white balance of a photo as (Kelvin, Tint)."""
+        return white_balance.as_shot_white_balance(src)
+
+    def ensure_white_balance(self, image_params, src):
+        """Give a photo without a white balance its as-shot white balance."""
+        if "exp_kelvin" not in image_params:
+            kelvin, tint = self.as_shot_white_balance(src)
+            image_params["exp_kelvin"] = kelvin
+            image_params.setdefault("tint", tint)
+
     def changed_wb_mode(self, mode):
         """Apply a white-balance preset or enable custom adjustment."""
-        if mode != "Custom":
-            self.exp_wb.setValue(self.wb_modes[mode])
-            self.parameter_changed()
+        if self.loading or mode == "Custom":
+            return
+        if mode == "As shot":
+            self.apply_as_shot_white_balance()
+            return
+        self.exp_wb.setValue(self.wb_modes[mode])
+        self.parameter_changed()
+
+    def apply_as_shot_white_balance(self):
+        """Set each selected photo to its own as-shot white balance."""
+        targets = self.image_bar.get_highlighted()
+        current = self.image_bar.current_image()
+        if current is not None and current not in targets:
+            targets = [*targets, current]
+        for src in targets:
+            image_params = self.image_params.setdefault(src.split("/")[-1], {})
+            image_params.setdefault("profile", self.dflt_img_params["profile"])
+            image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+            image_params["exp_kelvin"], image_params["tint"] = self.as_shot_white_balance(src)
+        if current is not None:
+            params = self.image_params[current.split("/")[-1]]
+            for widget, key in ((self.exp_wb, "exp_kelvin"), (self.tint, "tint")):
+                widget.blockSignals(True)
+                widget.setValue(params[key])
+                widget.blockSignals(False)
+        self.sync_thumbnail_settings()
+        self.quick_save()
+        self.parameter_changed()
 
     def changed_negative(self, negative):
         """Update UI and profile values when the negative stock changes."""
@@ -366,7 +401,7 @@ class ImageManagementMixin:
             for src in targets:
                 image_params = self.image_params.setdefault(src.split("/")[-1], {})
                 image_params.setdefault("profile", self.dflt_img_params["profile"])
-                image_params.setdefault("exp_kelvin", self.exp_wb.getValue())
+                self.ensure_white_balance(image_params, src)
                 image_params.setdefault("film_look", self.dflt_img_params["film_look"])
                 saved = self.setup_profile_params(image_params["profile"])
                 overrides = image_params.setdefault("profile_overrides", {})
@@ -435,8 +470,7 @@ class ImageManagementMixin:
 
             if "profile" not in ip:
                 ip["profile"] = self.dflt_img_params["profile"]
-            if "exp_kelvin" not in ip:
-                ip["exp_kelvin"] = self.exp_wb.getValue()
+            self.ensure_white_balance(ip, src)
             ip.setdefault("film_look", self.dflt_img_params["film_look"])
             if key == "profile" and ip.get("profile") != value:
                 # Picking another profile applies it cleanly, like a preset.
@@ -447,8 +481,8 @@ class ImageManagementMixin:
             # Run metadata extraction asynchronously so the UI remains
             # responsive. Do not semaphore this worker.
             self.start_worker(self._ensure_metadata_for_images, semaphore=False, srcs=to_metadata)
-        if key == "exp_kelvin":
-            self.update_wb_mode(value)
+        if key in ("exp_kelvin", "tint"):
+            self.update_wb_mode()
         self.sync_thumbnail_settings()
         self.parameter_changed()
 
@@ -522,15 +556,26 @@ class ImageManagementMixin:
                 fade.setOpacity(0.35)
                 widget.setGraphicsEffect(fade)
 
-    def update_wb_mode(self, value):
-        """Select a preset or custom mode for a Kelvin white-balance value."""
-        value = round(value, -2)
-        if value in self.wb_modes.values():
-            self.wb_mode.setCurrentText(
-                list(self.wb_modes.keys())[list(self.wb_modes.values()).index(value)]
-            )
+    def update_wb_mode(self, _value=None):
+        """Show which preset, if any, the current photo's white balance matches."""
+        current = self.image_bar.current_image()
+        params = self.image_params.get(current.split("/")[-1], {}) if current else {}
+        kelvin = params.get("exp_kelvin", self.exp_wb.getValue())
+        tint = params.get("tint", self.tint.getValue())
+        mode = "Custom"
+        if current is not None and white_balance.matches(
+            (kelvin, tint), self.as_shot_white_balance(current)
+        ):
+            mode = "As shot"
         else:
-            self.wb_mode.setCurrentText("Custom")
+            # Presets set only the Kelvin value, so they match on Kelvin alone.
+            for name, preset in self.wb_modes.items():
+                if preset is not None and white_balance.matches((kelvin, 0), (preset, 0)):
+                    mode = name
+                    break
+        self.wb_mode.blockSignals(True)
+        self.wb_mode.setCurrentText(mode)
+        self.wb_mode.blockSignals(False)
 
     def setup_profile_params(self, profile, src=None):
         """Merge default, saved profile and (for ``src``) the photo's unsaved values."""

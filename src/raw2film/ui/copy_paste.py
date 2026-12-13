@@ -179,10 +179,12 @@ class CopyPasteMixin:
         self.settings.setValue("copy_settings_groups", json.dumps(names))
 
         src_short = current.split("/")[-1]
+        as_shot_kelvin, as_shot_tint = self.as_shot_white_balance(current)
         defaults = {
             **self.dflt_img_params,
             "profile": self.dflt_img_params["profile"],
-            "exp_kelvin": self.exp_wb.getValue(),
+            "exp_kelvin": as_shot_kelvin,
+            "tint": as_shot_tint,
             "lens_correction": self.auto_lens_correct.isChecked(),
             "profile_overrides": {},
         }
@@ -202,7 +204,7 @@ class CopyPasteMixin:
             image_params = self.image_params.setdefault(src.split("/")[-1], {})
             # Same defaults setting_changed fills in for an image's first edit.
             image_params.setdefault("profile", self.dflt_img_params["profile"])
-            image_params.setdefault("exp_kelvin", self.exp_wb.getValue())
+            self.ensure_white_balance(image_params, src)
             image_params.setdefault("film_look", self.dflt_img_params["film_look"])
             apply_settings(image_params, self.settings_clipboard)
             if image_params.get("profile_overrides") == {}:
