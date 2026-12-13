@@ -633,6 +633,7 @@ class ImageManagementMixin:
         set_safely(self.burn_scale, "setValue", "burn_scale")
 
         set_safely(self.chroma_nr, "setValue", "chroma_nr")
+        set_safely(self.luma_nr, "setValue", "luma_nr")
         set_safely(self.film_look, "setChecked", "film_look")
         self.update_film_look_controls(self.film_look.isChecked())
 

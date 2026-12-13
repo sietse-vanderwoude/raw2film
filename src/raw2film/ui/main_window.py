@@ -197,6 +197,7 @@ class MainWindow(
             "flip": False,
             "tint": 0,
             "chroma_nr": 0,
+            "luma_nr": 0,
             "film_look": False,
         }
         """Defaults for a photo without settings. New photos start as a neutral

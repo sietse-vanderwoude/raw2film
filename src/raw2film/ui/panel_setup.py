@@ -367,6 +367,18 @@ class PanelSetupMixin:
             tool_tip="Change tint on green-magenta axis.",
         )
 
+        self.luma_nr = Slider(continuous=False)
+        self.luma_nr.setMinMaxTicks(0, 10)
+        image_correction_group.add_option(
+            self.luma_nr,
+            "Luminance NR",
+            self.dflt_img_params["luma_nr"],
+            self.luma_nr.setValue,
+            tool_tip="Reduce grain-like brightness noise. The noise level is measured\n"
+            "from each photo, so a setting behaves alike at any ISO.\n"
+            "Judge it at 100% zoom: the fitted view hides most noise.",
+        )
+
         self.chroma_nr = Slider(continuous=False)
         self.chroma_nr.setMinMaxTicks(0, 10)
         image_correction_group.add_option(
@@ -374,7 +386,8 @@ class PanelSetupMixin:
             "Chroma NR",
             self.dflt_img_params["chroma_nr"],
             self.chroma_nr.setValue,
-            tool_tip="Strength of chroma noise reduction.",
+            tool_tip="Reduce colour noise (blotches of colour) without colours\n"
+            "bleeding across edges. Also keeps the deepest shadows neutral.",
         )
 
         self.highlight_burn = Slider(continuous=False)

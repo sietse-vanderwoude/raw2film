@@ -191,6 +191,7 @@ class SignalSetupMixin:
         )
         self.shadow_comp.valueChanged.connect(lambda x: self.profile_changed(x, "shadow_comp"))
         self.chroma_nr.valueChanged.connect(lambda x: self.setting_changed(x, "chroma_nr"))
+        self.luma_nr.valueChanged.connect(lambda x: self.setting_changed(x, "luma_nr"))
         self.ui_update.connect(self.load_image_params_to_ui)
         self.load_display_icc_button.triggered.connect(self.load_display_icc_dialog)
         self.reset_display_icc_button.triggered.connect(self.reset_display_icc)

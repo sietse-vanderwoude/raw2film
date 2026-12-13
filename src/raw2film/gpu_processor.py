@@ -17,8 +17,8 @@ from spectral_film_lut.ui.grain_generation import grain_kernel
 from wgpu import TextureUsage, get_default_device
 
 from raw2film import effects, neutral
+from raw2film.denoise import denoise
 from raw2film.effects import (
-    chroma_nr_filter,
     compute_halation_kernel,
     get_canvas_data,
     mtf_kernel,
@@ -737,6 +737,7 @@ class GpuProcessor:
         canvas_mode: CANVAS_MODES = "No",
         canvas_scale: float = 1.0,
         canvas_ratio: float = 1.0,
+        luma_nr: float = 0,
     ):
         """Load the image, perform pre-processing and upload to GPU."""
         new_param_dict = {
@@ -753,6 +754,7 @@ class GpuProcessor:
             "resolution": resolution,
             "half_size": half_size,
             "chroma_nr": chroma_nr,
+            "luma_nr": luma_nr,
             "canvas_mode": canvas_mode,
             "canvas_scale": canvas_scale,
             "canvas_ratio": canvas_ratio,
@@ -780,6 +782,7 @@ class GpuProcessor:
             canvas_mode,
             canvas_scale,
             canvas_ratio,
+            luma_nr=luma_nr,
         )
 
         # State updates and texture allocation
@@ -806,6 +809,7 @@ class GpuProcessor:
         canvas_mode="No",
         canvas_scale=1.0,
         canvas_ratio=1.0,
+        luma_nr=0,
         **kwargs,
     ):
         """PHASE 1: Pure CPU Workload. Modifies NO instance states."""
@@ -824,8 +828,8 @@ class GpuProcessor:
         size_factor = 2 if half_size else 1
         source_res = (image.shape[1] * size_factor, image.shape[0] * size_factor)
 
-        if chroma_nr:
-            image = chroma_nr_filter(image, chroma_nr)
+        if chroma_nr or luma_nr:
+            image = denoise(image, luma_nr, chroma_nr, scale=1 if half_size else 2)
 
         if resolution is None and max_scale is not None:
             resolution = image.shape[:2]
@@ -1755,6 +1759,7 @@ class GpuProcessor:
             canvas_mode,
             canvas_scale,
             canvas_ratio,
+            luma_nr=kwargs.get("luma_nr", 0),
         )
 
         # Capture locals and explicitly exclude internal state and the raw kwargs dict

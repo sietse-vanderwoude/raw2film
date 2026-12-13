@@ -54,7 +54,7 @@ SETTING_GROUPS: tuple[SettingGroup, ...] = (
         checked_by_default=False,
         tool_tip="Usually leave this off: photos taken with another lens need their own model.",
     ),
-    SettingGroup("chroma_nr", "Chroma noise reduction", ("chroma_nr",)),
+    SettingGroup("chroma_nr", "Noise reduction", ("luma_nr", "chroma_nr")),
     SettingGroup("canvas", "Canvas", ("canvas_mode", "canvas_scale", "canvas_ratio")),
 )
 """Copyable groups, in the order the checkboxes are shown."""

@@ -211,7 +211,4 @@ class PreviewMixin:
                 processing_args["cam"] = f"{cam.maker} {cam.model}"
                 processing_args["lens"] = lens.model
 
-        # 4. Global parameter adjustments (Safe check configuration)
-        processing_args["chroma_nr"] = processing_args.get("chroma_nr", 0) * 2
-
         return processing_args, metadata

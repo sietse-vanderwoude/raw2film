@@ -10,7 +10,8 @@ from spectral_film_lut.film_spectral import FilmSpectral
 from wgpu import get_default_device
 
 from raw2film import effects, neutral
-from raw2film.effects import add_canvas, chroma_nr_filter
+from raw2film.denoise import denoise
+from raw2film.effects import add_canvas
 from raw2film.raw_conversion import CANVAS_MODES, crop_rotate_zoom, raw_to_linear
 from raw2film.utils import (
     apply_lut_tetrahedral,
@@ -95,6 +96,7 @@ class CpuProcessor:
         cache: bool = True,
         chroma_nr: int = 0,
         max_scale: float | None = None,
+        luma_nr: float = 0,
     ) -> tuple[int, int] | None:
         """Process image parameters and upload the result to a CPU texture."""
         new_param_dict = {
@@ -111,6 +113,7 @@ class CpuProcessor:
             "resolution": resolution,
             "half_size": half_size,
             "chroma_nr": chroma_nr,
+            "luma_nr": luma_nr,
         }
 
         if new_param_dict == self.image_param_dict:
@@ -131,8 +134,8 @@ class CpuProcessor:
         size_factor = 2 if half_size else 1
         self.source_resolution = (image.shape[1] * size_factor, image.shape[0] * size_factor)
 
-        if chroma_nr:
-            image = chroma_nr_filter(image, chroma_nr)
+        if chroma_nr or luma_nr:
+            image = denoise(image, luma_nr, chroma_nr, scale=1 if half_size else 2)
 
         if resolution is None and max_scale is not None:
             resolution = image.shape[:2]
@@ -360,6 +363,7 @@ class CpuProcessor:
         grain_intensity: float = 1.0,
         film_look: bool = True,
         camera_curve: tuple | None = None,
+        luma_nr: float = 0,
         **_,
     ):
         """Load and process an image (``film_look=False``: neutral conversion)."""
@@ -380,6 +384,7 @@ class CpuProcessor:
             cache,
             chroma_nr,
             max_scale,
+            luma_nr=luma_nr,
         )
         if not film_look:
             # Neutral conversion: same LUT stages, no film effects.
