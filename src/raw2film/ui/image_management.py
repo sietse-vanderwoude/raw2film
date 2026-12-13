@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QMessageBox,
 )
+from spectral_film_lut.ui.widgets.controls import CoreGradientSlider
 
 from raw2film import __version__, data, effects, utils
 from raw2film.raw_conversion import raw_to_linear
@@ -108,6 +109,7 @@ class ImageManagementMixin:
                         and self.image_params[image]["profile"] == current_profile
                     ):
                         self.image_params[image]["profile"] = "Default"
+                        self.image_params[image].pop("profile_overrides", None)
             self.load_profile_params()
 
     def delete_all_profiles(self):
@@ -139,15 +141,19 @@ class ImageManagementMixin:
                             and self.image_params[image]["profile"] == profile
                         ):
                             self.image_params[image]["profile"] = "Default"
+                            self.image_params[image].pop("profile_overrides", None)
             self.load_profile_params()
 
     def add_profile_prompt(self):
         """Prompt for and add a new processing profile."""
         text, ok = QInputDialog.getText(self, "Add profile", "Profile name:")
         if ok:
-            self.profile_params[text] = self.profile_params[
-                self.profile_selector.currentText()
-            ].copy()
+            current_profile = self.profile_selector.currentText()
+            current = self.image_bar.current_image()
+            self.profile_params[text] = {
+                **self.profile_params.get(current_profile, {}),
+                **(self.profile_overrides(current, current_profile) if current else {}),
+            }
             self.profile_selector.addItem(text)
             self.profile_selector.setCurrentText(text)
 
@@ -267,7 +273,8 @@ class ImageManagementMixin:
         src_short = src.split("/")[-1]
         self._ensure_image_metadata(src_short, src)
         if "profile" not in self.image_params[src_short]:
-            self.image_params[src_short]["profile"] = self.profile_selector.currentText()
+            # A photo without settings starts on the default profile.
+            self.image_params[src_short]["profile"] = self.dflt_img_params["profile"]
         if "exp_kelvin" not in self.image_params[src_short]:
             self.image_params[src_short]["exp_kelvin"] = self.exp_wb.getValue()
         self.load_image_params(src_short, src)
@@ -349,10 +356,30 @@ class ImageManagementMixin:
                     self.format_selector.setCurrentText(format_name)
                 else:
                     self.format_selector.setCurrentText("Custom")
-        profile = self.profile_selector.currentText()
-        if profile not in self.profile_params:
-            self.profile_params[profile] = {}
-        self.profile_params[profile][key] = value
+        targets = self.image_bar.get_highlighted() if hasattr(self, "image_bar") else []
+        if not targets:
+            # No photo to hold the change: edit the profile itself.
+            profile = self.profile_selector.currentText()
+            self.profile_params.setdefault(profile, {})[key] = value
+        else:
+            # Unsaved change on each selected photo, until "Update profile".
+            for src in targets:
+                image_params = self.image_params.setdefault(src.split("/")[-1], {})
+                image_params.setdefault("profile", self.dflt_img_params["profile"])
+                image_params.setdefault("exp_kelvin", self.exp_wb.getValue())
+                image_params.setdefault("film_look", self.dflt_img_params["film_look"])
+                saved = self.setup_profile_params(image_params["profile"])
+                overrides = image_params.setdefault("profile_overrides", {})
+                if key in saved and saved[key] == value:
+                    overrides.pop(key, None)  # back to the profile's value
+                else:
+                    overrides[key] = value
+                if not overrides:
+                    image_params.pop("profile_overrides")
+            self.sync_thumbnail_settings()
+            if time.time() - self.save_timer > 10:
+                self.quick_save()
+        self.update_profile_status()
         self.parameter_changed()
 
     def quick_save(self):
@@ -407,10 +434,13 @@ class ImageManagementMixin:
                 to_metadata.append(src)
 
             if "profile" not in ip:
-                ip["profile"] = self.profile_selector.currentText()
+                ip["profile"] = self.dflt_img_params["profile"]
             if "exp_kelvin" not in ip:
                 ip["exp_kelvin"] = self.exp_wb.getValue()
             ip.setdefault("film_look", self.dflt_img_params["film_look"])
+            if key == "profile" and ip.get("profile") != value:
+                # Picking another profile applies it cleanly, like a preset.
+                ip.pop("profile_overrides", None)
             ip[key] = value
 
         if to_metadata:
@@ -421,6 +451,62 @@ class ImageManagementMixin:
             self.update_wb_mode(value)
         self.sync_thumbnail_settings()
         self.parameter_changed()
+
+    def update_profile(self):
+        """Save the current photo's unsaved changes into its profile.
+
+        Photos on this profile without their own changes follow; photos with
+        their own changes keep them (where they still differ).
+        """
+        current = self.image_bar.current_image()
+        if current is None:
+            return
+        image_params = self.image_params.get(current.split("/")[-1], {})
+        overrides = image_params.pop("profile_overrides", None)
+        if not overrides:
+            return
+        profile = image_params.get("profile", self.dflt_img_params["profile"])
+        self.profile_params.setdefault(profile, {}).update(overrides)
+
+        saved = self.setup_profile_params(profile)
+        for params in self.image_params.values():
+            other = params.get("profile_overrides")
+            if other and params.get("profile", self.dflt_img_params["profile"]) == profile:
+                for key in [k for k, v in other.items() if saved.get(k) == v]:
+                    other.pop(key)
+                if not other:
+                    params.pop("profile_overrides")
+        self.update_profile_status()
+        self.quick_save()
+        self.parameter_changed()
+
+    def revert_to_profile(self):
+        """Discard the selected photos' unsaved profile changes."""
+        for src in self.image_bar.get_highlighted():
+            self.image_params.get(src.split("/")[-1], {}).pop("profile_overrides", None)
+        current = self.image_bar.current_image()
+        if current is not None:
+            self._apply_profile_to_widgets(
+                self.setup_profile_params(self.profile_selector.currentText(), current)
+            )
+        self.update_profile_status()
+        self.quick_save()
+        self.parameter_changed()
+
+    def update_profile_status(self):
+        """Show whether the current photo has unsaved changes to its profile."""
+        if not hasattr(self, "profile_status"):
+            return
+        current = self.image_bar.current_image() if hasattr(self, "image_bar") else None
+        modified = bool(current and self.profile_overrides(current))
+        self.profile_status.setText("Unsaved" if modified else "Saved")
+        self.profile_status.setToolTip(
+            "This photo has changes to its profile that are not saved in the profile."
+            if modified
+            else "This photo uses the profile as saved."
+        )
+        self.update_profile_button.setEnabled(modified)
+        self.revert_profile_button.setEnabled(modified)
 
     def update_film_look_controls(self, film_look: bool):
         """Fade out and disable the film-only controls for a neutral conversion.
@@ -447,11 +533,19 @@ class ImageManagementMixin:
             self.wb_mode.setCurrentText("Custom")
 
     def setup_profile_params(self, profile, src=None):
-        """Merge profile values with the default processing parameters."""
-        if profile in self.profile_params:
-            return {**self.dflt_prf_params, **self.profile_params[profile]}
-        else:
-            return self.dflt_prf_params
+        """Merge default, saved profile and (for ``src``) the photo's unsaved values."""
+        params = {**self.dflt_prf_params, **self.profile_params.get(profile, {})}
+        if src is not None:
+            params.update(self.profile_overrides(src, profile))
+        return params
+
+    def profile_overrides(self, src, profile=None) -> dict:
+        """Return a photo's unsaved profile changes (only if it uses ``profile``)."""
+        image_params = self.image_params.get(src.split("/")[-1], {})
+        image_profile = image_params.get("profile", self.dflt_img_params["profile"])
+        if profile is not None and image_profile != profile:
+            return {}
+        return image_params.get("profile_overrides", {})
 
     def load_image_params(self, src, full_src=None):
         """Load resolved image parameters and emit them to the UI."""
@@ -499,6 +593,15 @@ class ImageManagementMixin:
 
         if "profile" in image_params:
             self.profile_selector.setCurrentText(image_params["profile"])
+            # Same profile name as the last photo sends no signal, but this
+            # photo may have its own unsaved changes: show them.
+            was_active = self.active
+            self.active = False
+            self._apply_profile_to_widgets(
+                self.setup_profile_params(image_params["profile"], self.image_bar.current_image())
+            )
+            self.active = was_active
+            self.update_profile_status()
 
         self.sync_thumbnail_settings()
 
@@ -509,7 +612,17 @@ class ImageManagementMixin:
         self.active = False
         self.setting_changed(profile, "profile")
         self.loading = True
-        profile_params = self.setup_profile_params(profile)
+        profile_params = self.setup_profile_params(profile, self.image_bar.current_image())
+        self._apply_profile_to_widgets(profile_params)
+        self.loading = False
+        self.active = True
+        self.update_profile_status()
+        self.parameter_changed()
+
+    def _apply_profile_to_widgets(self, profile_params):
+        """Show profile values in the profile controls without storing them."""
+        was_loading = self.loading
+        self.loading = True
         self.red_light.setValue(profile_params["red_light"])
         self.green_light.setValue(profile_params["green_light"])
         self.blue_light.setValue(profile_params["blue_light"])
@@ -549,6 +662,20 @@ class ImageManagementMixin:
 
         if "projector_kelvin" in profile_params:
             self.projector_kelvin.setValue(profile_params["projector_kelvin"])
-        self.loading = False
-        self.active = True
-        self.parameter_changed()
+        self._finish_slider_glides()
+        self.loading = was_loading
+
+    def _finish_slider_glides(self):
+        """Jump the profile sliders to their new values without a glide.
+
+        The sliders animate to a value set from code and report each step of
+        that animation as a change, after loading has finished. Those reports
+        would be stored as unsaved profile changes (on every selected photo),
+        so the animations are completed right away instead.
+        """
+        for group in self.film_only_widgets:
+            for slider in group.findChildren(CoreGradientSlider):
+                slider.scroll_anim.stop()
+                slider._visualValue = float(slider.value())
+                slider._lastEmittedValue = slider.value()
+                slider.update()

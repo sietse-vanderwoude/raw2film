@@ -11,6 +11,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
+    QLabel,
     QSizePolicy,
     QWidget,
 )
@@ -60,6 +61,29 @@ class PanelSetupMixin:
             self.profile_selector.setCurrentText,
             tool_tip="Select the profile specifying film and format parameters.\n"
             "(1-9: select profile)",
+        )
+
+        profile_changes_widget = QWidget()
+        profile_changes_layout = QHBoxLayout(profile_changes_widget)
+        profile_changes_layout.setContentsMargins(0, 0, 0, 0)
+        self.profile_status = QLabel("Saved")
+        self.update_profile_button = AnimatedButton("Update profile", parent=self)
+        self.update_profile_button.setToolTip(
+            "Save this photo's changes into the profile. Other photos using the\n"
+            "profile follow, except where they have their own unsaved changes."
+        )
+        self.revert_profile_button = AnimatedButton("Revert", parent=self)
+        self.revert_profile_button.setToolTip(
+            "Discard the selected photos' unsaved changes to the profile."
+        )
+        profile_changes_layout.addWidget(self.profile_status, 1)
+        profile_changes_layout.addWidget(self.update_profile_button)
+        profile_changes_layout.addWidget(self.revert_profile_button)
+        basic_settings_group.add_option(
+            profile_changes_widget,
+            "Changes",
+            tool_tip="Changes to profile settings stay on the photo until you\n"
+            "click Update profile, so other photos are not changed by accident.",
         )
 
         self.film_look = QCheckBox()

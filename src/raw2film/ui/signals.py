@@ -93,6 +93,8 @@ class SignalSetupMixin:
         self.red_light.valueChanged.connect(lambda x: self.light_changed(x, "red_light"))
         self.green_light.valueChanged.connect(lambda x: self.light_changed(x, "green_light"))
         self.blue_light.valueChanged.connect(lambda x: self.light_changed(x, "blue_light"))
+        self.update_profile_button.clicked.connect(self.update_profile)
+        self.revert_profile_button.clicked.connect(self.revert_to_profile)
         self.film_look.toggled.connect(lambda x: self.setting_changed(x, "film_look"))
         self.film_look.toggled.connect(self.update_film_look_controls)
         self.lens_correction.stateChanged.connect(

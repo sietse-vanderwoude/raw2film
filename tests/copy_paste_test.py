@@ -134,6 +134,9 @@ class _FakeWindow(CopyPasteMixin):
         self.loaded = []
         self.saved = 0
 
+    def update_profile_status(self):
+        pass
+
     def sync_thumbnail_settings(self):
         pass
 
@@ -174,7 +177,11 @@ def test_copy_then_paste_to_highlighted(monkeypatch):
     )
 
     window.copy_settings_dialog()
-    assert window.settings_clipboard == {"exp_comp": 1.2, "profile": "Ektar"}
+    assert window.settings_clipboard == {
+        "exp_comp": 1.2,
+        "profile": "Ektar",
+        "profile_overrides": {},
+    }
     assert json.loads(window.settings["copy_settings_groups"]) == ["exposure", "profile"]
 
     window.paste_settings()
@@ -222,3 +229,35 @@ def test_stored_choices_are_reused():
     assert window._copy_group_names() == default_group_names()
     window.settings.setValue("copy_settings_groups", json.dumps(["zoom", "gone"]))
     assert window._copy_group_names() == ["zoom"]
+
+
+@pytest.mark.component
+def test_pasting_a_profile_carries_its_unsaved_changes(monkeypatch):
+    """The source's unsaved profile changes replace the target's."""
+    monkeypatch.setattr(copy_paste, "CopySettingsDialog", _accepting_dialog(["profile"]))
+    window = _FakeWindow(
+        "/photos/a.raf",
+        ["/photos/b.raf", "/photos/c.raf"],
+        {
+            "a.raf": {"profile": "Ektar", "profile_overrides": {"sat_adjust": 0.8}},
+            "b.raf": {"profile": "Portra", "profile_overrides": {"grain_size": 9}},
+            "c.raf": {"profile": "Portra"},
+        },
+    )
+    window.copy_settings_dialog()
+
+    unedited = _FakeWindow("/photos/c.raf", ["/photos/b.raf"], window.image_params)
+    unedited.settings_clipboard = {"profile": "Ektar", "profile_overrides": {}}
+    unedited.paste_settings()
+    assert "profile_overrides" not in window.image_params["b.raf"]
+
+    window.image_bar = SimpleNamespace(
+        current_image=lambda: "/photos/a.raf",
+        get_highlighted=lambda: ["/photos/b.raf", "/photos/c.raf"],
+    )
+    window.paste_settings()
+    for name in ("b.raf", "c.raf"):
+        assert window.image_params[name]["profile"] == "Ektar"
+        assert window.image_params[name]["profile_overrides"] == {"sat_adjust": 0.8}
+    window.image_params["b.raf"]["profile_overrides"]["sat_adjust"] = 0.5
+    assert window.image_params["c.raf"]["profile_overrides"] == {"sat_adjust": 0.8}

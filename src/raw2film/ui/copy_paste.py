@@ -28,11 +28,10 @@ SETTING_GROUPS: tuple[SettingGroup, ...] = (
     SettingGroup(
         "profile",
         "Film profile",
-        ("profile",),
+        ("profile", "profile_overrides"),
         tool_tip=(
             "Use the same film profile (film stock, print, grain, halation,\n"
-            "sharpness, format, …). Profiles are shared, so later edits to the\n"
-            "profile affect every photo that uses it."
+            "sharpness, format, …), including this photo's unsaved changes to it."
         ),
     ),
     SettingGroup(
@@ -182,9 +181,10 @@ class CopyPasteMixin:
         src_short = current.split("/")[-1]
         defaults = {
             **self.dflt_img_params,
-            "profile": self.profile_selector.currentText(),
+            "profile": self.dflt_img_params["profile"],
             "exp_kelvin": self.exp_wb.getValue(),
             "lens_correction": self.auto_lens_correct.isChecked(),
+            "profile_overrides": {},
         }
         self.settings_clipboard = extract_settings(
             self.image_params.get(src_short, {}), defaults, names
@@ -201,13 +201,16 @@ class CopyPasteMixin:
         for src in targets:
             image_params = self.image_params.setdefault(src.split("/")[-1], {})
             # Same defaults setting_changed fills in for an image's first edit.
-            image_params.setdefault("profile", self.profile_selector.currentText())
+            image_params.setdefault("profile", self.dflt_img_params["profile"])
             image_params.setdefault("exp_kelvin", self.exp_wb.getValue())
             image_params.setdefault("film_look", self.dflt_img_params["film_look"])
             apply_settings(image_params, self.settings_clipboard)
+            if image_params.get("profile_overrides") == {}:
+                image_params.pop("profile_overrides")
 
         self.sync_thumbnail_settings()
         self.quick_save()
+        self.update_profile_status()
         current = self.image_bar.current_image()
         if current is not None:
             self.load_image(current)
