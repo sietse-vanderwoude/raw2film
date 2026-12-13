@@ -83,3 +83,31 @@ def test_letterboxed_thumbnail_off_centre_lines_up():
     assert pairs is not None
     _, shift = camera_match.fit_curve(*pairs)
     assert shift == pytest.approx(-2.0, abs=0.15)
+
+
+def test_noisy_quantized_shadows_never_flatten_the_curve():
+    """A bump then a dip in the shadows (as in coarse JPEG thumbnails) gives no plateau.
+
+    The previous fit (running maximum) nearly flattened this to a slope of 0.2.
+    """
+    rng = np.random.default_rng(5)
+    scene = 0.18 * 2.0 ** rng.uniform(-6, 3, 60_000)
+    camera = neutral.camera_like_curve(scene)
+    camera[(scene > 0.18 / 12) & (scene < 0.18 / 8)] *= 2.5  # quantized upwards
+    camera[(scene > 0.18 / 8) & (scene < 0.18 / 4.5)] *= 0.4  # then lower
+    keep = camera > camera_match.DARKEST_MEASURED
+    curve, _ = camera_match.fit_curve(scene[keep], camera[keep])
+    curve = np.asarray(curve)
+    log_odds = np.log2(curve / (1 - curve))
+    slopes = np.diff(log_odds) / np.diff(neutral.CURVE_LOG2)
+    assert slopes.min() >= camera_match.MIN_SLOPE - 1e-6
+
+
+def test_curve_interpolation_is_monotone_between_points():
+    """The cubic between curve points never overshoots or turns back."""
+    curve = neutral.camera_like_curve(2.0**neutral.CURVE_LOG2)
+    x = 2.0 ** np.linspace(neutral.CURVE_LOG2[0] - 1, neutral.CURVE_LOG2[-1] + 1, 5000)
+    values = neutral.tone_curve(x, tuple(curve))
+    assert np.all(np.diff(values) >= 0)
+    assert values.min() >= 0
+    assert values.max() <= 1

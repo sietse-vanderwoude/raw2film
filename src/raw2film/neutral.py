@@ -19,6 +19,7 @@ three stages for a plain conversion, so both processors and every output path
 
 import numpy as np
 from PIL import Image, ImageCms
+from scipy.interpolate import PchipInterpolator
 from spectral_film_lut.core.color_processing import CCT_to_XYZ
 from spectral_film_lut.core.color_space import GAMMA_FUNCTION_PEAK, GAMMA_FUNCTIONS
 
@@ -154,7 +155,11 @@ def tone_curve(linear: np.ndarray, curve=None) -> np.ndarray:
     if curve is None:
         return camera_like_curve(linear)
     log2 = np.log2(np.maximum(np.asarray(linear, dtype=np.float64), 1e-12))
-    return np.interp(log2, CURVE_LOG2, np.asarray(curve, dtype=np.float64))
+    # Monotone cubic between the points: no overshoot, no kinks in the slope.
+    spline = PchipInterpolator(CURVE_LOG2, np.asarray(curve, dtype=np.float64), extrapolate=False)
+    inside = np.clip(log2, CURVE_LOG2[0], CURVE_LOG2[-1])
+    values = spline(inside)
+    return np.where(log2 < CURVE_LOG2[0], curve[0] * 2.0 ** (log2 - CURVE_LOG2[0]), values)
 
 
 def apply_icc_to_lut(lut: np.ndarray, icc_transform) -> np.ndarray:

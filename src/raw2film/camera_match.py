@@ -14,6 +14,11 @@ The fit has two parts:
 2. Shape: a smooth correction on top of the shifted curve where the photo has
    enough pixels to measure it; elsewhere (tones the photo does not contain,
    clipped highlights) the shifted camera-like curve is kept.
+3. Monotone: in log-odds, where camera curves are close to straight lines
+   (slope 1.5-2), the curve is made to rise at least MIN_SLOPE everywhere by
+   weighted isotonic regression, then smoothed. Measurements disturbed by noise
+   or JPEG quantization (zig-zags near black in small thumbnails) are averaged
+   with their neighbours instead of flattening a range of tones into one value.
 
 Everything runs once per photo, on a half-size decode (about 0.3 s).
 """
@@ -46,6 +51,8 @@ CONFIDENT_PIXELS = 0.004
 """Share of the pixels at which a quarter-stop bin's measurement is half trusted."""
 SMOOTHING = 2.0
 """Smoothing of the shape correction, in quarter stops."""
+MIN_SLOPE = 0.6
+"""Least rise of the curve, in log2-odds of output per stop of input."""
 DARKEST_MEASURED = 0.002
 """JPEG luminance (display-linear) below which 8-bit steps make the data unreliable."""
 
@@ -185,6 +192,26 @@ def _smooth(values: np.ndarray, sigma: float) -> np.ndarray:
     return np.convolve(np.pad(values, radius, mode="edge"), kernel / kernel.sum(), "valid")
 
 
+def _log_odds(y):
+    y = np.clip(np.asarray(y, dtype=np.float64), 1e-7, 1 - 1e-7)
+    return np.log2(y / (1 - y))
+
+
+def _isotonic(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Weighted least-squares non-decreasing fit (pool adjacent violators)."""
+    blocks = []  # [mean, weight, length]
+    for value, weight in zip(values, weights, strict=True):
+        blocks.append([value, weight, 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            mean_b, weight_b, length_b = blocks.pop()
+            mean_a, weight_a, length_a = blocks.pop()
+            total = weight_a + weight_b
+            blocks.append(
+                [(mean_a * weight_a + mean_b * weight_b) / total, total, length_a + length_b]
+            )
+    return np.concatenate([np.full(length, mean) for mean, _, length in blocks])
+
+
 def fit_curve(scene: np.ndarray, camera: np.ndarray) -> tuple[tuple[float, ...], float]:
     """Fit a tone curve (display-linear at neutral.CURVE_LOG2) to measured pairs.
 
@@ -222,9 +249,20 @@ def fit_curve(scene: np.ndarray, camera: np.ndarray) -> tuple[tuple[float, ...],
     trust = _smooth(confidence, SMOOTHING)
     correction = _smooth(confidence * residual, SMOOTHING) / np.maximum(trust, 1e-9)
     correction *= np.clip(trust / 0.5, 0.0, 1.0)
+    log_odds = _log_odds(base * 2.0**correction)
 
-    curve = np.clip(base * 2.0**correction, 0.0, 1.0)
-    curve = np.maximum.accumulate(curve)  # never darker for a brighter scene
+    # 3. Monotone with a least slope: isotonic on what is left after the least
+    # rise. Where that had to pool points, smooth the kinks it leaves; then
+    # isotonic once more, which keeps the result rising everywhere.
+    excess = log_odds - MIN_SLOPE * grid
+    monotone = _isotonic(excess, 0.05 + confidence)
+    pooled = _smooth((np.abs(monotone - excess) > 1e-9).astype(np.float64), SMOOTHING)
+    pooled = np.clip(pooled * 3.0, 0.0, 1.0)
+    monotone += pooled * (_smooth(monotone, SMOOTHING) - monotone)
+    excess = _isotonic(monotone, 0.05 + confidence)
+    log_odds = excess + MIN_SLOPE * grid
+
+    curve = 1.0 / (1.0 + 2.0**-log_odds)
     return tuple(float(v) for v in curve), float(shift)
 
 
