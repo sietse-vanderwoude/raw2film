@@ -1732,6 +1732,7 @@ class GpuProcessor:
         color_masking: float | None = None,
         dye_inhibition: float | None = None,
         film_look: bool = True,
+        camera_curve: tuple | None = None,
         **kwargs,
     ):
         """Load and process an image (``film_look=False``: neutral conversion)."""
@@ -1827,6 +1828,7 @@ class GpuProcessor:
         color_masking: float | None = None,
         dye_inhibition: float | None = None,
         film_look: bool = True,
+        camera_curve: tuple | None = None,
         **_,
     ):
         """Process an image using pre-loaded CPU data."""
@@ -1884,11 +1886,14 @@ class GpuProcessor:
         color_masking,
         dye_inhibition,
         film_look=True,
+        camera_curve=None,
     ):
         """Execute the shared WebGPU rendering pipeline passes."""
         if not film_look:
             # Neutral conversion: same LUT stages, no film effects.
-            self.load_neutral_luts(exp_kelvin, tint, exp_comp, gamma_func, icc_transform)
+            self.load_neutral_luts(
+                exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve
+            )
             halation = highlight_burn = sharpness = grain = False
         else:
             self._load_film_luts(
@@ -1935,7 +1940,9 @@ class GpuProcessor:
             burn_scale,
         )
 
-    def load_neutral_luts(self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform):
+    def load_neutral_luts(
+        self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve=None
+    ):
         """Load the three LUT stages for the neutral (no film look) conversion."""
         input_params = {
             "neutral": True,
@@ -1956,9 +1963,14 @@ class GpuProcessor:
             self._ensure_dye_inhibition_matrix(self.dye_inhibition_matrix, np.zeros(3), False)
             self.curve_param_dict = curve_params
 
-        output_params = {"neutral": True, "gamma_func": gamma_func, "icc_transform": icc_transform}
+        output_params = {
+            "neutral": True,
+            "gamma_func": gamma_func,
+            "icc_transform": icc_transform,
+            "camera_curve": camera_curve,
+        }
         if output_params != self.output_param_dict:
-            self._ensure_lut_3d(neutral.output_lut(gamma_func, icc_transform))
+            self._ensure_lut_3d(neutral.output_lut(gamma_func, icc_transform, camera_curve))
             self.output_param_dict = output_params
 
     def _load_film_luts(

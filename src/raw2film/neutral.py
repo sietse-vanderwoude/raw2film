@@ -11,8 +11,10 @@ three stages for a plain conversion, so both processors and every output path
    definition as the film path: grey lit at ``exp_kelvin``/``tint`` comes out
    neutral, so a setting judged here also stays neutral on film.
 2. Density: a log2 shaper spreading LOG2_RANGE stops evenly over 0..4.
-3. Output: a neutral tone curve (mid grey unchanged, soft highlight shoulder),
-   then the output gamma and the display ICC transform.
+3. Output: a tone curve, then the output gamma and the display ICC transform.
+   The tone curve is fitted per photo to the camera's own JPEG rendering
+   (camera_match), which also brings back the camera's exposure; without one, a
+   fixed camera-like curve (CAMERA_LIKE) on raw2film's auto exposure.
 """
 
 import numpy as np
@@ -30,8 +32,18 @@ LOG2_MAX = np.log2(MID_GREY) + 6.0
 DENSITY_MAX = 4.0
 """Top of the value range the 3D LUT stage reads (its shader scales by 1/4)."""
 
-SHOULDER_START = 0.45
-"""Display-linear level where highlights start rolling off towards white."""
+CURVE_LOG2 = np.linspace(LOG2_MIN, LOG2_MAX, 69)
+"""Scene levels (log2, quarter stops) a per-photo tone curve is given at."""
+
+CAMERA_LIKE = {"pivot": 0.63, "shadow_slope": 1.51, "highlight_slope": 2.0, "softness": 2.56}
+"""Fixed camera-like tone curve, fitted to a Nikon "Standard" rendering.
+
+Log-odds of the output are linear in log2 input with ``shadow_slope`` in the
+shadows and ``highlight_slope`` in the highlights, blending over ``softness``
+stops around ``pivot`` (where the output is 1/2). Mid grey comes out at about
+0.22 display-linear, the toe is deeper than a straight line and highlights
+approach white about four stops over mid grey.
+"""
 
 # ACES-style gamut compression: distance from neutral at which compression starts,
 # the distance that ends up on the gamut edge, and the curve's steepness.
@@ -118,16 +130,31 @@ def shaper_to_linear(value: np.ndarray) -> np.ndarray:
     return 2.0 ** (LOG2_MIN + np.asarray(value) / DENSITY_MAX * (LOG2_MAX - LOG2_MIN))
 
 
-def tone_curve(linear: np.ndarray) -> np.ndarray:
-    """Neutral tone curve: unchanged up to SHOULDER_START, then a soft roll-off to 1.
+def camera_like_curve(linear: np.ndarray) -> np.ndarray:
+    """Apply the fixed camera-like tone curve: scene-linear -> display-linear (0..1)."""
+    linear = np.maximum(np.asarray(linear, dtype=np.float64), 1e-12)
+    p = CAMERA_LIKE
+    stops = np.log2(linear) - np.log2(p["pivot"])
+    w = p["softness"]
+    log_odds = p["highlight_slope"] * stops - (
+        p["shadow_slope"] - p["highlight_slope"]
+    ) * w * np.logaddexp2(0.0, -stops / w)
+    return 1.0 / (1.0 + 2.0**-log_odds)
 
-    The shoulder continues the straight part with the same slope, so there is no
-    visible kink, and approaches white instead of clipping.
+
+def tone_curve(linear: np.ndarray, curve=None) -> np.ndarray:
+    """Tone curve: scene-linear -> display-linear (0..1).
+
+    Args:
+        linear: Scene-linear values.
+        curve: Per-photo curve as display-linear values at CURVE_LOG2, or None
+            for the fixed camera-like curve.
+
     """
-    linear = np.maximum(np.asarray(linear, dtype=np.float64), 0.0)
-    k = SHOULDER_START
-    shoulder = k + (1 - k) * (1 - np.exp(-(linear - k) / (1 - k)))
-    return np.where(linear <= k, linear, shoulder)
+    if curve is None:
+        return camera_like_curve(linear)
+    log2 = np.log2(np.maximum(np.asarray(linear, dtype=np.float64), 1e-12))
+    return np.interp(log2, CURVE_LOG2, np.asarray(curve, dtype=np.float64))
 
 
 def apply_icc_to_lut(lut: np.ndarray, icc_transform) -> np.ndarray:
@@ -141,12 +168,14 @@ def apply_icc_to_lut(lut: np.ndarray, icc_transform) -> np.ndarray:
     return (np.array(image, np.uint8).reshape(shape) / 255.0).astype(np.float32)
 
 
-def output_lut(gamma_func: str = "sRGB", icc_transform=None, size: int = 65) -> np.ndarray:
+def output_lut(
+    gamma_func: str = "sRGB", icc_transform=None, curve=None, size: int = 65
+) -> np.ndarray:
     """3D LUT for the output stage: shaper values -> encoded display RGB."""
     values = np.linspace(0.0, DENSITY_MAX, size)
     peak = GAMMA_FUNCTION_PEAK.get(gamma_func, 1.0)
     encode = GAMMA_FUNCTIONS.get(gamma_func, GAMMA_FUNCTIONS["sRGB"])
-    channel = np.clip(encode(tone_curve(shaper_to_linear(values)) * peak), 0.0, 1.0)
+    channel = np.clip(encode(tone_curve(shaper_to_linear(values), curve) * peak), 0.0, 1.0)
     r, g, b = np.meshgrid(channel, channel, channel, indexing="ij")
     lut = np.stack((r, g, b), axis=-1).astype(np.float32)
     return apply_icc_to_lut(lut, icc_transform)

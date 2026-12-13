@@ -49,22 +49,36 @@ def test_gamut_compression_keeps_values_non_negative():
 
 
 @pytest.mark.component
-def test_tone_curve_keeps_mid_grey_and_rolls_off():
-    """Mid grey is unchanged; highlights approach white smoothly without clipping."""
-    values = neutral.tone_curve(np.array([0.0, 0.18, 0.45, 1.0, 4.0, 100.0]))
-    assert values[:3] == pytest.approx([0.0, 0.18, 0.45])
-    assert np.all(np.diff(values) >= 0)
-    assert values[3] < 1.0
-    assert values[-1] == pytest.approx(1.0)
+def test_camera_like_curve_shape():
+    """Deep toe, mid grey a little brighter, highlights approach white smoothly."""
+    values = neutral.tone_curve(np.array([0.0, 0.18 / 16, 0.18, 0.18 * 16, 100.0]))
+    assert values[0] == pytest.approx(0.0, abs=1e-9)
+    assert values[1] < 0.18 / 16 / 2  # toe: shadows darker than a straight line
+    assert 0.2 < values[2] < 0.24
+    assert 0.95 < values[3] < 1.0
+    assert values[-1] == pytest.approx(1.0, abs=1e-3)
+    assert np.all(np.diff(values) > 0)
 
 
 @pytest.mark.component
-def test_full_chain_mid_grey_lands_on_srgb_mid_grey():
-    """Shaper plus output LUT put 0.18 at the standard sRGB encoding of 0.18."""
+def test_per_photo_curve_is_interpolated_in_stops():
+    """A per-photo curve given at CURVE_LOG2 is used between and beyond its points."""
+    curve = tuple(np.linspace(0.0, 1.0, len(neutral.CURVE_LOG2)))
+    mid = 2.0 ** ((neutral.CURVE_LOG2[10] + neutral.CURVE_LOG2[11]) / 2)
+    values = neutral.tone_curve(np.array([mid, 1e-9, 1e9]), curve)
+    assert values[0] == pytest.approx((curve[10] + curve[11]) / 2)
+    assert values[1:] == pytest.approx([0.0, 1.0])
+
+
+@pytest.mark.component
+def test_full_chain_matches_the_tone_curve():
+    """Shaper plus output LUT put mid grey where the tone curve says (sRGB encoded)."""
     log_value = np.log10(np.full((1, 1, 3), 0.18, np.float32))
     shaped = multi_channel_interp(log_value, neutral.density_curve()).astype(np.float32)
     display = apply_lut_tetrahedral(shaped, neutral.output_lut("sRGB"), 0.25).ravel()
-    assert display == pytest.approx([0.4614] * 3, abs=3e-3)
+    linear = float(neutral.tone_curve(0.18))
+    expected = 1.055 * linear ** (1 / 2.4) - 0.055
+    assert display == pytest.approx([expected] * 3, abs=3e-3)
 
 
 @pytest.mark.component

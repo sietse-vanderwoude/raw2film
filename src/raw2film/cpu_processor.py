@@ -359,6 +359,7 @@ class CpuProcessor:
         max_scale: float | None = 400.0,
         grain_intensity: float = 1.0,
         film_look: bool = True,
+        camera_curve: tuple | None = None,
         **_,
     ):
         """Load and process an image (``film_look=False``: neutral conversion)."""
@@ -382,7 +383,9 @@ class CpuProcessor:
         )
         if not film_look:
             # Neutral conversion: same LUT stages, no film effects.
-            self.load_neutral_luts(exp_kelvin, tint, exp_comp, gamma_func, icc_transform)
+            self.load_neutral_luts(
+                exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve
+            )
             halation = highlight_burn = sharpness = grain = False
         else:
             self._load_film_luts(
@@ -431,7 +434,9 @@ class CpuProcessor:
             resolution,
         )
 
-    def load_neutral_luts(self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform):
+    def load_neutral_luts(
+        self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve=None
+    ):
         """Load the three LUT stages for the neutral (no film look) conversion."""
         input_params = {
             "neutral": True,
@@ -452,9 +457,14 @@ class CpuProcessor:
             self.positive_film = False
             self.curve_param_dict = {"neutral": True}
 
-        output_params = {"neutral": True, "gamma_func": gamma_func, "icc_transform": icc_transform}
+        output_params = {
+            "neutral": True,
+            "gamma_func": gamma_func,
+            "icc_transform": icc_transform,
+            "camera_curve": camera_curve,
+        }
         if output_params != self.output_param_dict:
-            self.tex_lut_3d = neutral.output_lut(gamma_func, icc_transform)
+            self.tex_lut_3d = neutral.output_lut(gamma_func, icc_transform, camera_curve)
             self.output_param_dict = output_params
 
     def _load_film_luts(

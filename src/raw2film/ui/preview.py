@@ -9,7 +9,7 @@ from spectral_film_lut.ui.widgets.controls import (
     Worker,
 )
 
-from raw2film import utils
+from raw2film import camera_match, utils
 from raw2film.utils import generate_histogram, load_metadata
 from raw2film.view import content_size
 
@@ -102,6 +102,7 @@ class PreviewMixin:
 
         # Zoomed in, render larger than the window so the detail stays sharp. The
         # full-size raw is only decoded when half size would not have enough pixels.
+        self.add_camera_curve(processing_args, src)
         processing_zoom = self.preview_processing_zoom(full_width, full_height)
         processing_args["resolution"] = (
             round(full_height * processing_zoom),
@@ -161,6 +162,11 @@ class PreviewMixin:
         self.image.request_draw()
         self.image.setToolTip(src)
 
+    def add_camera_curve(self, processing_args, src):
+        """Match a neutral conversion to the camera's own rendering of the photo."""
+        if not processing_args.get("film_look", True):
+            processing_args["camera_curve"] = camera_match.camera_curve(src)
+
     def setup_image_params(self, src, full_src=None):
         """Merge default and saved parameters for an image."""
         src_short = src.split("/")[-1]
@@ -191,6 +197,7 @@ class PreviewMixin:
 
         if resolution is not None:
             processing_args["resolution"] = (resolution, resolution)
+        self.add_camera_curve(processing_args, src)
 
         metadata = load_metadata(src)
 
