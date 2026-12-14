@@ -7,6 +7,10 @@ multipliers, then the camera matrix to XYZ) gives the colour that should come
 out neutral; the Kelvin/Tint pair raw2film maps to that colour is the as-shot
 white balance. It uses the same definition of white balance as the neutral and
 film conversions (grey lit at Kelvin/Tint at Y = 0.18 comes out neutral).
+
+DNGs with two colour matrices follow the DNG standard instead (see dng_color):
+the camera's white is converted with the matrices blended for the white
+balance being found, which takes a few rounds.
 """
 
 import logging
@@ -17,6 +21,8 @@ import numpy as np
 import rawpy
 from scipy.optimize import minimize
 from spectral_film_lut.core.color_processing import CCT_to_XYZ
+
+from raw2film import dng_color
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +99,14 @@ def _as_shot_cached(path: str, _mtime: float) -> tuple[float, float]:
         camera = np.asarray(raw.camera_whitebalance, dtype=np.float64)
         daylight = np.asarray(raw.daylight_whitebalance, dtype=np.float64)
         cam_xyz = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)
+    profile = dng_color.load_profile(path)
+    if profile is not None:
+        # The DNG standard: the matrix depends on the white balance it finds.
+        neutral = profile.as_shot_neutral
+        if neutral is None and camera[:3].min() > 0:
+            neutral = 1.0 / camera[:3]
+        if neutral is not None:
+            return dng_color.as_shot_white_balance(profile, neutral, kelvin_tint_for_xyz)
     if (
         camera[:3].min() <= 0
         or daylight[:3].min() <= 0

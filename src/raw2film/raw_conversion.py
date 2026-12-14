@@ -10,7 +10,7 @@ from spectral_film_lut.core.utils import (
     create_lut,
 )
 
-from raw2film import effects
+from raw2film import dng_color, effects
 from raw2film.color_processing import calc_exposure
 from raw2film.utils import (
     load_metadata,
@@ -29,12 +29,18 @@ CANVAS_MODES = Literal[
 
 
 def raw_to_linear(src, half_size=True):
-    """Load linear raw data using rawpy."""
+    """Load linear raw data (XYZ) using rawpy.
+
+    A DNG with two colour matrices is decoded to camera values and converted
+    here (see dng_color), so that the input stage can blend its matrices.
+    """
+    profile = dng_color.load_profile(src)
     # convert raw file to linear data
     with rawpy.imread(src) as raw:
+        multipliers = np.asarray(raw.daylight_whitebalance[:3], dtype=np.float64)
         # noinspection PyUnresolvedReferences
         rgb = raw.postprocess(
-            output_color=rawpy.ColorSpace(5),
+            output_color=rawpy.ColorSpace(5 if profile is None else 0),
             gamma=(1, 1),
             output_bps=16,
             no_auto_bright=True,
@@ -45,6 +51,9 @@ def raw_to_linear(src, half_size=True):
             four_color_rgb=False,
         )
     rgb = rgb.astype(DEFAULT_DTYPE) / 65535.0
+    if profile is not None:
+        rgb = rgb @ profile.raw_output_to_xyz(multipliers).T.astype(rgb.dtype)
+        np.maximum(rgb, 0, out=rgb)  # as LibRaw's own (unsigned) XYZ output
 
     rgb *= 2 ** calc_exposure(rgb, metadata=load_metadata(src))
 

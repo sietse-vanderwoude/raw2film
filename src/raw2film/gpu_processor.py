@@ -16,7 +16,7 @@ from spectral_film_lut.film_spectral import FilmSpectral
 from spectral_film_lut.ui.grain_generation import grain_kernel
 from wgpu import TextureUsage, get_default_device
 
-from raw2film import effects, neutral
+from raw2film import dng_color, effects, neutral
 from raw2film.denoise import denoise
 from raw2film.effects import (
     compute_halation_kernel,
@@ -212,6 +212,7 @@ class GpuProcessor:
         self.buffer_params_lut_1d = None
         self.buffer_params_lut_1d_adjusted = None
         self.buffer_dye_inhibition_matrix = None
+        self.buffer_camera_matrix = None
         self.buffer_params_grain = None
         # Multiplier for grain intensity (used by GPU shaders). Default 1.0
         self.grain_intensity = 1.0
@@ -231,6 +232,7 @@ class GpuProcessor:
         # Comparison dicts
         self.image_param_dict = None
         self.input_param_dict = None
+        self.dng_profile = None
         self.curve_param_dict = None
         self.output_param_dict = None
         self.mtf_param_dict = None
@@ -422,6 +424,20 @@ class GpuProcessor:
             )
         else:
             self.queue.write_buffer(self.buffer_dye_inhibition_matrix, 0, matrix_data)
+
+    def _ensure_camera_matrix(self, matrix: np.ndarray | None):
+        """Upload the XYZ matrix the 2D LUT stage applies first (None: identity)."""
+        matrix = np.eye(3) if matrix is None else np.asarray(matrix)
+        rows = np.zeros((3, 4), dtype=np.float32)
+        rows[:, :3] = matrix
+        data = rows.tobytes()
+        if self.buffer_camera_matrix is None:
+            self.buffer_camera_matrix = self.device.create_buffer_with_data(
+                data=data,
+                usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST,
+            )
+        else:
+            self.queue.write_buffer(self.buffer_camera_matrix, 0, data)
 
     def _ensure_lut_2d(self, lut: np.ndarray):
         """Set up 2D LUT texture."""
@@ -872,6 +888,7 @@ class GpuProcessor:
             "canvas_resolution": canvas_res,
             "pipeline_resolution": (width, height),
             "source_resolution": source_res,
+            "dng_profile": dng_color.load_profile(src),
         }
 
     def prepare_gpu_textures(self, cpu_payload):
@@ -880,6 +897,7 @@ class GpuProcessor:
         self.canvas_resolution = cpu_payload["canvas_resolution"]
         self.pipeline_resolution = cpu_payload["pipeline_resolution"]
         self.source_resolution = cpu_payload.get("source_resolution")
+        self.dng_profile = cpu_payload.get("dng_profile")
         self._ensure_image_texture(cpu_payload["image_array"], self.canvas_resolution)
 
     def load_mtf_kernel(
@@ -981,12 +999,14 @@ class GpuProcessor:
             "exp_kelvin": exp_kelvin,
             "tint": tint,
             "exp_comp": exp_comp,
+            "dng_profile": self._dng_profile_key(),
         }
 
         if new_param_dict == self.input_param_dict:
             return
 
         input_lut = negative_film.get_input_lut(exp_kelvin, tint, exp_comp)
+        self._ensure_camera_matrix(dng_color.correction(self.dng_profile, exp_kelvin, tint))
 
         self._ensure_lut_2d(input_lut)
 
@@ -1163,8 +1183,14 @@ class GpuProcessor:
                 {"binding": 0, "resource": tex_a.view},
                 {"binding": 1, "resource": tex_b.view},
                 {"binding": 2, "resource": self.tex_lut_2d_view},
+                {"binding": 3, "resource": {"buffer": self._camera_matrix_buffer()}},
             ],
         )
+
+    def _camera_matrix_buffer(self):
+        if self.buffer_camera_matrix is None:
+            self._ensure_camera_matrix(None)
+        return self.buffer_camera_matrix
 
     def _bind_lut_1d(self, tex_a, tex_b):
         return self.device.create_bind_group(
@@ -1962,6 +1988,10 @@ class GpuProcessor:
             burn_scale,
         )
 
+    def _dng_profile_key(self):
+        profile = getattr(self, "dng_profile", None)
+        return None if profile is None else profile.key
+
     def load_neutral_luts(
         self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve=None
     ):
@@ -1971,9 +2001,11 @@ class GpuProcessor:
             "exp_kelvin": exp_kelvin,
             "tint": tint,
             "exp_comp": exp_comp,
+            "dng_profile": self._dng_profile_key(),
         }
         if input_params != self.input_param_dict:
             self._ensure_lut_2d(neutral.input_lut(exp_kelvin, tint, exp_comp))
+            self._ensure_camera_matrix(dng_color.correction(self.dng_profile, exp_kelvin, tint))
             self.input_param_dict = input_params
 
         curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}

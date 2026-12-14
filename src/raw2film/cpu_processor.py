@@ -9,7 +9,7 @@ from spectral_film_lut.core.xy_lut import apply_2d_lut
 from spectral_film_lut.film_spectral import FilmSpectral
 from wgpu import get_default_device
 
-from raw2film import effects, neutral
+from raw2film import dng_color, effects, neutral
 from raw2film.denoise import denoise
 from raw2film.effects import add_canvas
 from raw2film.raw_conversion import CANVAS_MODES, crop_rotate_zoom, raw_to_linear
@@ -48,6 +48,8 @@ class CpuProcessor:
         # Comparison dicts
         self.image_param_dict = None
         self.input_param_dict = None
+        self.dng_profile = None
+        self.camera_matrix = None
         self.curve_param_dict = None
         self.output_param_dict = None
 
@@ -119,6 +121,7 @@ class CpuProcessor:
         if new_param_dict == self.image_param_dict:
             return
 
+        self.dng_profile = dng_color.load_profile(src)
         if not lens_correction:
             cam, lens = None, None
 
@@ -170,12 +173,14 @@ class CpuProcessor:
             "exp_kelvin": exp_kelvin,
             "tint": tint,
             "exp_comp": exp_comp,
+            "dng_profile": self._dng_profile_key(),
         }
 
         if new_param_dict == self.input_param_dict:
             return
 
         input_lut = negative_film.get_input_lut(exp_kelvin, tint, exp_comp)
+        self.camera_matrix = dng_color.correction(self.dng_profile, exp_kelvin, tint)
 
         self.tex_lut_2d = input_lut
 
@@ -439,6 +444,10 @@ class CpuProcessor:
             resolution,
         )
 
+    def _dng_profile_key(self):
+        profile = getattr(self, "dng_profile", None)
+        return None if profile is None else profile.key
+
     def load_neutral_luts(
         self, exp_kelvin, tint, exp_comp, gamma_func, icc_transform, camera_curve=None
     ):
@@ -448,9 +457,11 @@ class CpuProcessor:
             "exp_kelvin": exp_kelvin,
             "tint": tint,
             "exp_comp": exp_comp,
+            "dng_profile": self._dng_profile_key(),
         }
         if input_params != self.input_param_dict:
             self.tex_lut_2d = neutral.input_lut(exp_kelvin, tint, exp_comp)
+            self.camera_matrix = dng_color.correction(self.dng_profile, exp_kelvin, tint)
             self.input_param_dict = input_params
 
         curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}
@@ -542,7 +553,10 @@ class CpuProcessor:
         resolution,
     ):
         """Run the processing stages with the LUTs that are loaded."""
-        image = apply_2d_lut(self.tex_input, self.tex_lut_2d)
+        image = self.tex_input
+        if self.camera_matrix is not None:
+            image = image @ self.camera_matrix.T.astype(image.dtype)
+        image = apply_2d_lut(image, self.tex_lut_2d)
 
         scale = max(image.shape) / max(frame_width, frame_height)  # pixels per mm
 

@@ -7,6 +7,14 @@ var output_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2)
 var lut_tex: texture_2d<f32>;
 
+// XYZ -> XYZ matrix applied before the lookup (rows; see dng_color.correction).
+struct CameraMatrix {
+    rows: array<vec4<f32>, 3>,
+}
+
+@group(0) @binding(3)
+var<uniform> camera_matrix: CameraMatrix;
+
 fn lut_fetch(x: i32, y: i32) -> vec3<f32> {
     return textureLoad(
         lut_tex,
@@ -36,9 +44,15 @@ fn main(
         0
     );
 
-    var r = pixel.r;
-    var g = pixel.g;
-    var b = pixel.b;
+    let xyz = vec3<f32>(
+        dot(camera_matrix.rows[0].xyz, pixel.rgb),
+        dot(camera_matrix.rows[1].xyz, pixel.rgb),
+        dot(camera_matrix.rows[2].xyz, pixel.rgb)
+    );
+
+    var r = xyz.x;
+    var g = xyz.y;
+    var b = xyz.z;
 
     let S = r + g + b;
 
