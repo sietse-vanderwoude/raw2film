@@ -338,8 +338,18 @@ class GpuProcessor:
 
         self.tex_input.upload(self.queue, image)
 
-    def _ensure_lut_1d(self, lut: np.ndarray, apply_log: bool, adjusted: bool = False):
-        """Set up a density-curve LUT texture and update its parameters."""
+    def _ensure_lut_1d(
+        self,
+        lut: np.ndarray,
+        apply_log: bool,
+        adjusted: bool = False,
+        preserve_colour: bool = False,
+    ):
+        """Set up a density-curve LUT texture and update its parameters.
+
+        ``preserve_colour`` (first LUT only) switches the stage to the neutral
+        conversion's colour-preserving mode (see neutral.ratio_curves).
+        """
         size = lut.shape[1]
         texture_attr = "tex_lut_1d_adjusted" if adjusted else "tex_lut_1d"
         view_attr = "tex_lut_1d_adjusted_view" if adjusted else "tex_lut_1d_view"
@@ -365,8 +375,12 @@ class GpuProcessor:
         inv_range = 1.0 / denom if denom != 0.0 else 0.0
 
         # Pack 3 x float32 (fff) and 1 x uint32 (I) matching WGSL struct alignment
-        apply_log_val = 1 if apply_log else 0
-        params_lut_1d = struct.pack("fffI", xp_min, xp_max, inv_range, apply_log_val)
+        # Flags: 1 = take log10 of the input, 2 = colour-preserving mode.
+        apply_log_val = (1 if apply_log else 0) | (2 if preserve_colour else 0)
+        fade_start, fade_end = neutral.WHITE_FADE
+        params_lut_1d = struct.pack(
+            "fffIffff", xp_min, xp_max, inv_range, apply_log_val, fade_start, fade_end, 0.0, 0.0
+        )
 
         buffer = getattr(self, params_attr)
         if buffer is None:
@@ -2008,12 +2022,22 @@ class GpuProcessor:
             self._ensure_camera_matrix(dng_color.correction(self.dng_profile, exp_kelvin, tint))
             self.input_param_dict = input_params
 
-        curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}
+        curve_params = {
+            "neutral": True,
+            "gamma_func": gamma_func,
+            "camera_curve": camera_curve,
+            "preserve_colour": neutral.PRESERVE_COLOUR,
+        }
         if curve_params != self.curve_param_dict:
-            curve = neutral.density_curve(camera_curve, gamma_func)
             self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
-            self._ensure_lut_1d(curve, True)
-            self._ensure_lut_1d(curve, False, adjusted=True)
+            if neutral.PRESERVE_COLOUR:
+                tone, encoded = neutral.ratio_curves(camera_curve, gamma_func)
+                self._ensure_lut_1d(tone, True, preserve_colour=True)
+                self._ensure_lut_1d(encoded, False, adjusted=True)
+            else:
+                curve = neutral.density_curve(camera_curve, gamma_func)
+                self._ensure_lut_1d(curve, True)
+                self._ensure_lut_1d(curve, False, adjusted=True)
             self._ensure_dye_inhibition_matrix(self.dye_inhibition_matrix, np.zeros(3), False)
             self.curve_param_dict = curve_params
 

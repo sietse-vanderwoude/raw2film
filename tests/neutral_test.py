@@ -1,5 +1,7 @@
 """Tests for the neutral (no film look) conversion and the settings migration."""
 
+import itertools
+
 import numpy as np
 import pytest
 from spectral_film_lut.core.color_processing import CCT_to_XYZ
@@ -79,6 +81,58 @@ def test_full_chain_matches_the_tone_curve():
     linear = float(neutral.tone_curve(0.18))
     expected = 1.055 * linear ** (1 / 2.4) - 0.055
     assert display == pytest.approx([expected] * 3, abs=3e-3)
+
+
+def _srgb_decode(v):
+    v = np.asarray(v, dtype=np.float64)
+    return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+
+def test_colour_preserving_curve_matches_per_channel_on_greys():
+    """On neutral pixels the colour-preserving curve gives the per-channel curve's result."""
+    greys = np.log10(np.geomspace(0.002, 2.0, 50, dtype=np.float32))
+    log_image = np.repeat(greys[None, :, None], 3, axis=2)
+    tone, encoded = neutral.ratio_curves()
+    ours = neutral.apply_ratio_curves(log_image, tone, encoded)
+    per_channel = multi_channel_interp(log_image, neutral.density_curve())
+    np.testing.assert_allclose(ours, per_channel, atol=4e-3 * neutral.DENSITY_MAX)
+
+
+def test_colour_preserving_curve_keeps_colour_ratios():
+    """Below the fade to white, display-linear channel ratios are the scene's ratios."""
+    scene = np.array([[[0.15, 0.06, 0.015], [0.05, 0.08, 0.11], [0.02, 0.012, 0.004]]], np.float32)
+    assert neutral.tone_curve(scene.max()) < neutral.WHITE_FADE[0]
+    tone, encoded = neutral.ratio_curves()
+    display = neutral.apply_ratio_curves(np.log10(scene), tone, encoded) / neutral.DENSITY_MAX
+    linear = _srgb_decode(display)
+    np.testing.assert_allclose(
+        linear / linear.max(-1, keepdims=True), scene / scene.max(-1, keepdims=True), rtol=0.02
+    )
+    # and the brightest channel follows the tone curve
+    np.testing.assert_allclose(linear.max(-1), neutral.tone_curve(scene.max(-1)), rtol=0.02)
+
+
+def test_bright_colours_fade_towards_white():
+    """Bright saturated colours end up as the per-channel curve has them: paler."""
+    tone, encoded = neutral.ratio_curves()
+    levels = [0.18, 0.5, 1.0, 2.0, 4.0]
+    saturations = []
+    for level in levels:
+        scene = np.array([[[level, 0.6 * level, 0.2 * level]]], np.float32)
+        linear = _srgb_decode(
+            neutral.apply_ratio_curves(np.log10(scene), tone, encoded) / neutral.DENSITY_MAX
+        ).ravel()
+        saturations.append(1 - linear.min() / linear.max())
+    assert saturations[0] == pytest.approx(0.8, abs=0.02)  # ratio kept in the mid-tones
+    assert all(a >= b - 0.03 for a, b in itertools.pairwise(saturations))
+    assert saturations[-1] < saturations[0] - 0.5
+    per_channel = _srgb_decode(
+        multi_channel_interp(
+            np.log10(np.array([[[4.0, 2.4, 0.8]]], np.float32)), neutral.density_curve()
+        )
+        / neutral.DENSITY_MAX
+    ).ravel()
+    assert saturations[-1] == pytest.approx(1 - per_channel.min() / per_channel.max(), abs=0.03)
 
 
 @pytest.mark.component

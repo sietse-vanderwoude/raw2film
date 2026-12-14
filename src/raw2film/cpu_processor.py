@@ -43,6 +43,7 @@ class CpuProcessor:
         self.dye_inhibition_matrix = None
         self.dye_inhibition_active = False
         self.positive_film = False
+        self.preserve_colour = False
         self.d_max = None
 
         # Comparison dicts
@@ -227,6 +228,7 @@ class CpuProcessor:
         )
         self.positive_film = negative_film.film_type == "positive"
         self.d_max = negative_film.d_max
+        self.preserve_colour = False
 
         self.curve_param_dict = new_param_dict
 
@@ -464,13 +466,23 @@ class CpuProcessor:
             self.camera_matrix = dng_color.correction(self.dng_profile, exp_kelvin, tint)
             self.input_param_dict = input_params
 
-        curve_params = {"neutral": True, "gamma_func": gamma_func, "camera_curve": camera_curve}
+        curve_params = {
+            "neutral": True,
+            "gamma_func": gamma_func,
+            "camera_curve": camera_curve,
+            "preserve_colour": neutral.PRESERVE_COLOUR,
+        }
         if self.curve_param_dict != curve_params:
-            curve = neutral.density_curve(camera_curve, gamma_func)
             self.dye_inhibition_active = False
             self.dye_inhibition_matrix = np.zeros((3, 3), dtype=DEFAULT_DTYPE)
-            self.tex_lut_1d = curve
-            self.tex_lut_1d_adjusted = curve
+            if neutral.PRESERVE_COLOUR:
+                self.tex_lut_1d, self.tex_lut_1d_adjusted = neutral.ratio_curves(
+                    camera_curve, gamma_func
+                )
+            else:
+                curve = neutral.density_curve(camera_curve, gamma_func)
+                self.tex_lut_1d = self.tex_lut_1d_adjusted = curve
+            self.preserve_colour = neutral.PRESERVE_COLOUR
             self.positive_film = False
             self.curve_param_dict = curve_params
 
@@ -583,6 +595,8 @@ class CpuProcessor:
                 inhibition_source = np.clip(initial_density, 0.0, None)
             adjusted_exposure = image - inhibition_source @ self.dye_inhibition_matrix.T
             image = multi_channel_interp(adjusted_exposure, self.tex_lut_1d_adjusted)
+        elif self.preserve_colour:
+            image = neutral.apply_ratio_curves(image, self.tex_lut_1d, self.tex_lut_1d_adjusted)
         else:
             image = multi_channel_interp(image, self.tex_lut_1d)
 

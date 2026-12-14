@@ -137,6 +137,75 @@ def density_curve(curve=None, gamma_func: str = "sRGB", size: int = 1024) -> np.
     return np.vstack((log2_values * np.log10(2.0), output, output, output)).astype(np.float32)
 
 
+ENCODE_LOG10_MIN = -7.0
+"""Darkest display-linear level the gamma-encoding curve resolves (10^-7)."""
+
+PRESERVE_COLOUR = True
+"""Apply the tone curve to each pixel's brightest channel and keep its colour
+ratios (see ``ratio_curves``), instead of to each channel on its own."""
+
+WHITE_FADE = (0.35, 1.0)
+"""Display-linear levels (of the brightest channel) between which bright
+colours fade from colour-preserving to the per-channel curve, which takes
+them to white as a camera does. 0.35 is about level 160 of 255."""
+
+
+def ratio_curves(curve=None, gamma_func: str = "sRGB", size: int = 1024):
+    """Build the two 1D curves of the colour-preserving density stage.
+
+    A tone curve applied to each channel on its own steepens the differences
+    between channels wherever the curve is steeper than linear in log terms
+    (the shadows and mid-tones of a dark scene): colours, warm light most of
+    all, come out far more saturated than the camera renders them. Instead the
+    stage looks up the curve for the brightest channel only, scales all three
+    channels by the same factor, and then applies the output gamma. Towards the
+    top (WHITE_FADE) the result blends into the per-channel curve's, so bright
+    lights and skies fade to white instead of staying fully saturated:
+
+    1. ``tone``: log10 scene value -> display-linear value (shape (4, size), as
+       density_curve; only the brightest channel is looked up in it).
+    2. ``encode``: log10 display-linear value -> display value x DENSITY_MAX.
+    """
+    log2_values = np.linspace(LOG2_MIN, LOG2_MAX, size)
+    peak = GAMMA_FUNCTION_PEAK.get(gamma_func, 1.0)
+    linear = np.clip(tone_curve(2.0**log2_values, curve) * peak, 0.0, peak)
+    tone = np.vstack((log2_values * np.log10(2.0), linear, linear, linear))
+
+    encode_size = 4096
+    log10_values = np.linspace(ENCODE_LOG10_MIN, np.log10(max(peak, 1.0)), encode_size)
+    encode = GAMMA_FUNCTIONS.get(gamma_func, GAMMA_FUNCTIONS["sRGB"])
+    display = np.clip(encode(10.0**log10_values), 0.0, 1.0) * DENSITY_MAX
+    encoded = np.vstack((log10_values, display, display, display))
+    return tone.astype(np.float32), encoded.astype(np.float32)
+
+
+def white_fade_weight(level):
+    """Share of the per-channel curve at a display-linear level (smoothstep over WHITE_FADE)."""
+    start, end = WHITE_FADE
+    t = np.clip((level - start) / (end - start), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def apply_ratio_curves(log_image: np.ndarray, tone: np.ndarray, encoded: np.ndarray) -> np.ndarray:
+    """Apply ``ratio_curves`` to an image of log10 values (..., 3): the CPU path.
+
+    The GPU does the same in shaders/lut_1d.wgsl.
+    """
+    brightest = log_image.max(axis=-1, keepdims=True)
+    level = np.interp(brightest, tone[0], tone[1]).astype(log_image.dtype)
+    # Display-linear result: the brightest channel's level, the others below
+    # it by as much as they were in the scene...
+    keep_ratio = level * np.power(10.0, log_image - brightest, dtype=log_image.dtype)
+    # ...fading into the per-channel curve (towards white) at the top.
+    per_channel = np.interp(log_image, tone[0], tone[1]).astype(log_image.dtype)
+    weight = white_fade_weight(level)
+    linear = keep_ratio + weight * (per_channel - keep_ratio)
+    out_log = np.log10(np.maximum(linear, 1e-30))
+    flat = out_log.reshape(-1)
+    result = np.interp(flat, encoded[0], encoded[1]).astype(log_image.dtype)
+    return result.reshape(log_image.shape)
+
+
 def camera_like_curve(linear: np.ndarray) -> np.ndarray:
     """Apply the fixed camera-like tone curve: scene-linear -> display-linear (0..1)."""
     linear = np.maximum(np.asarray(linear, dtype=np.float64), 1e-12)

@@ -3,6 +3,11 @@ struct CurveParams {
     xp_max: f32,
     inv_range: f32,
     apply_log: u32,
+    // Colour-preserving mode: display-linear levels of the fade to white.
+    fade_start: f32,
+    fade_end: f32,
+    _pad0: f32,
+    _pad1: f32,
 };
 
 struct DyeInhibitionParams {
@@ -80,7 +85,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pixel = textureLoad(input_tex, tex_coords, 0);
 
     var working_pixel = pixel.rgb;
-    if (density_params.apply_log != 0u) {
+    if ((density_params.apply_log & 1u) != 0u) {
         working_pixel = safe_log10_vec3(working_pixel);
     }
 
@@ -89,6 +94,35 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         vec3<f32>(0.0),
         vec3<f32>(1.0)
     );
+
+    if ((density_params.apply_log & 2u) != 0u) {
+        // Colour-preserving tone curve (neutral conversion, see
+        // neutral.ratio_curves): the first LUT gives the display-linear level
+        // of the brightest channel, all channels keep their ratios to it, and
+        // the second LUT applies the output gamma to log10 of the result.
+        let brightest = max(working_pixel.r, max(working_pixel.g, working_pixel.b));
+        let tone_pos = clamp(
+            (brightest - density_params.xp_min) * density_params.inv_range, 0.0, 1.0
+        );
+        let level = textureSampleLevel(
+            density_lut, lut_sampler, vec2<f32>(tone_pos, 0.5), 0.0
+        ).r;
+        let keep_ratio = level * pow(vec3<f32>(10.0), working_pixel - vec3<f32>(brightest));
+        // Towards the top, fade into the per-channel curve (bright colours
+        // go to white, as in a camera); fade_start/end hold neutral.WHITE_FADE.
+        let per_channel = sample_density(density_pos);
+        let weight = smoothstep(density_params.fade_start, density_params.fade_end, level);
+        let linear = mix(keep_ratio, per_channel, vec3<f32>(weight));
+        let out_log = log2(max(linear, vec3<f32>(1e-30))) / log2(10.0);
+        let encode_pos = clamp(
+            (out_log - adjusted_params.xp_min) * adjusted_params.inv_range,
+            vec3<f32>(0.0),
+            vec3<f32>(1.0)
+        );
+        textureStore(output_tex, tex_coords, vec4<f32>(sample_adjusted_density(encode_pos), pixel.a));
+        return;
+    }
+
     let initial_density = sample_density(density_pos);
 
     var inhibition_source = max(initial_density, vec3<f32>(0.0));
