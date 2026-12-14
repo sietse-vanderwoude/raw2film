@@ -1,19 +1,24 @@
-"""Camera colour the way the DNG standard does it: blending the file's two matrices.
+"""Camera colour: the file's colour matrices, and white balance on the camera channels.
 
 A DNG holds two colour matrices, each measured under one light (usually
-tungsten and daylight). The DNG standard interpolates between them by the
-photo's white balance, so a photo lit by tungsten is converted with (mostly) the
-tungsten matrix. LibRaw only ever uses one matrix. raw2film therefore decodes
-such files to raw camera values and converts them itself:
+tungsten and daylight). As the DNG standard does, they are interpolated by the
+photo's white balance, so a photo lit by tungsten is converted with (mostly)
+the tungsten matrix. Other raw files have one matrix (LibRaw's for the camera).
+
+The white balance is applied to the camera channels before the matrix, as
+cameras, dcraw and ART do: that keeps warm light from looking oversaturated,
+which a white balance applied afterwards (in XYZ) does.
+
+LibRaw only ever uses one matrix and decodes with daylight white balance, so:
 
 1. ``decode_matrix`` turns the decoded camera values into XYZ with the matrix
    for 6504 K, as LibRaw would. The decoded image (and everything computed from
    it: auto exposure, camera matching) does not depend on the white balance.
-2. ``correction`` is a 3x3 matrix from that XYZ to the XYZ the DNG standard
-   gives for the chosen white balance. The input LUT stage applies it, so it
-   follows the Kelvin and Tint sliders without decoding the photo again.
-
-Files without two matrices (most non-DNG raws) are converted by LibRaw as before.
+2. ``correction`` is a 3x3 matrix from that XYZ to the XYZ this module's
+   conversion gives for the chosen white balance. The input LUT stage applies
+   it, so it follows the Kelvin and Tint sliders without decoding the photo
+   again. (It is applied to the pixels just before the 2D LUT, not folded
+   into the LUT: the film LUTs are too coarse to be resampled without loss.)
 """
 
 import logging
@@ -213,14 +218,46 @@ def _load_cached(path: str, mtime: float) -> DngProfile | None:
     return profile_from_metadata(metadata, key=(path, mtime))
 
 
-def load_profile(path) -> DngProfile | None:
-    """Read the DNG colour profile of a raw file; None if it is not a DNG with two matrices."""
-    if path is None or not str(path).lower().endswith(".dng"):
+@lru_cache(maxsize=512)
+def _libraw_profile_cached(path: str, mtime: float) -> DngProfile | None:
+    import rawpy
+
+    with rawpy.imread(path) as raw:
+        xyz_to_camera = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3]
+    if not np.isfinite(xyz_to_camera).all() or np.linalg.matrix_rank(xyz_to_camera) < 3:
         return None
+    return single_matrix_profile(xyz_to_camera, key=(path, mtime))
+
+
+def single_matrix_profile(xyz_to_camera, key=None) -> DngProfile:
+    """Make a profile with one colour matrix (LibRaw's, for raw files other than DNG)."""
+    matrix = np.asarray(xyz_to_camera, dtype=np.float64)
+    return DngProfile(
+        key=key,
+        kelvin=(REFERENCE_KELVIN, REFERENCE_KELVIN),
+        color_matrices=np.array([matrix, matrix]),
+        calibrations=np.array([np.eye(3), np.eye(3)]),
+        analog_balance=np.ones(3),
+        forward_matrices=None,
+        as_shot_neutral=None,
+    )
+
+
+def load_profile(path) -> DngProfile | None:
+    """Read the colour profile of a raw file; None if it has no usable colour matrix.
+
+    A DNG with two colour matrices gets them (blended by white balance); other
+    raw files get LibRaw's matrix for the camera.
+    """
+    if path is None:
+        return None
+    path = str(path)
     try:
-        return _load_cached(str(path), os.path.getmtime(path))
+        mtime = os.path.getmtime(path)
+        profile = _load_cached(path, mtime) if path.lower().endswith(".dng") else None
+        return profile if profile is not None else _libraw_profile_cached(path, mtime)
     except Exception:
-        logger.warning("Could not read the DNG colour data of %s", path, exc_info=True)
+        logger.warning("Could not read the colour data of %s", path, exc_info=True)
         return None
 
 
@@ -236,25 +273,42 @@ def white_xyz(kelvin: float, tint: float) -> np.ndarray:
     return grey / grey[1]
 
 
-def camera_to_xyz(profile: DngProfile, kelvin: float, tint: float) -> np.ndarray:
-    """Native camera values -> scene XYZ by the DNG standard, for a white balance.
+def _forward_matrix(xyz_to_camera: np.ndarray) -> np.ndarray:
+    """White-balanced camera values -> XYZ, taking (1, 1, 1) to D65 white.
 
-    With forward matrices the standard maps the white-balanced camera values to
-    D50-adapted XYZ; that is adapted back to the scene's white here, because
-    raw2film's own stage adapts from the scene white afterwards.
+    Built the way LibRaw (dcraw, ART) builds its camera conversion: the rows of
+    the camera matrix normalised so that a neutral camera value lands on white.
+    """
+    cam_rgb, _sums = _normalised_camera_rgb(xyz_to_camera)
+    return _SRGB_TO_XYZ @ np.linalg.pinv(cam_rgb)
+
+
+def camera_to_xyz(profile: DngProfile, kelvin: float, tint: float) -> np.ndarray:
+    """Native camera values -> scene XYZ for a white balance.
+
+    The white balance is applied to the camera channels, as cameras, dcraw and
+    ART do (and the DNG standard with forward matrices): each channel is divided
+    by its value for the white, then the white-balanced values are converted
+    with a forward matrix (the file's, or one made from the colour matrix,
+    both blended for the white balance). That puts the white on D65 (D50 for
+    the standard's forward matrices); here it is adapted back to the scene's
+    white, because raw2film's own stage adapts from the scene white afterwards
+    (so the white is exactly where the Kelvin and Tint put it).
     """
     white = white_xyz(kelvin, tint)
     xyz_to_camera = profile.xyz_to_camera(kelvin)
-    if profile.forward_matrices is None:
-        return np.linalg.inv(xyz_to_camera)
     calibration = np.diag(profile.analog_balance) @ profile._blend(profile.calibrations, kelvin)
     neutral = xyz_to_camera @ white
-    reference_neutral = np.linalg.solve(calibration, neutral)
-    forward = profile._blend(profile.forward_matrices, kelvin)
-    to_d50 = forward @ np.diag(1.0 / reference_neutral) @ np.linalg.inv(calibration)
-    # The standard's forward matrices take white to D50; adapt from the white
-    # this one actually gives, so a slightly-off matrix still keeps white.
-    return _bradford(forward @ np.ones(3), white) @ to_d50
+    if profile.forward_matrices is None:
+        forward = _forward_matrix(xyz_to_camera)
+        to_adapted = forward @ np.diag(1.0 / neutral)
+    else:
+        reference_neutral = np.linalg.solve(calibration, neutral)
+        forward = profile._blend(profile.forward_matrices, kelvin)
+        to_adapted = forward @ np.diag(1.0 / reference_neutral) @ np.linalg.inv(calibration)
+    # Adapt from the white the forward matrix gives (D65, or D50 for the
+    # standard's), so a slightly-off matrix still keeps white.
+    return _bradford(forward @ np.ones(3), white) @ to_adapted
 
 
 @lru_cache(maxsize=256)

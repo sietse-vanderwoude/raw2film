@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from raw2film import dng_color, white_balance
+from raw2film import dng_color, neutral, white_balance
 
 # Leica M (Typ 262): tungsten (A) and daylight (D65) matrices.
 CM_A = np.array([0.7571, -0.2249, -0.0223, -0.4171, 1.3145, 0.1062, -0.0357, 0.1601, 0.7591])
@@ -85,18 +85,40 @@ def test_weight_follows_the_dng_standard(profile):
     assert profile.weight(middle) == pytest.approx(0.5)
 
 
-def test_daylight_needs_no_correction(profile):
-    """At the decode's own white balance the DNG result is what LibRaw gave."""
-    np.testing.assert_allclose(dng_color.correction(profile, 6504, 0.0), np.eye(3), atol=1e-12)
-    np.testing.assert_allclose(dng_color.correction(profile, 8000, 0.3), np.eye(3), atol=1e-12)
+def _dcraw_style(xyz_to_camera, camera, white):
+    """White balance on the camera channels, then the row-normalised matrix (dcraw, ART)."""
+    cam_rgb = xyz_to_camera @ dng_color._SRGB_TO_XYZ
+    cam_rgb = cam_rgb / cam_rgb.sum(axis=1, keepdims=True)
+    to_xyz = dng_color._SRGB_TO_XYZ @ np.linalg.inv(cam_rgb)
+    return to_xyz @ (camera / (xyz_to_camera @ white))  # white -> D65
+
+
+def _after_raw2film_adaptation(xyz, white):
+    """Adapt scene XYZ from the white to D65, as raw2film's input stage does."""
+    d65 = neutral._rec709_white_xyz()
+    return dng_color._bradford(white, d65) @ xyz
+
+
+@pytest.mark.parametrize(("kelvin", "tint"), [(2700, 0.5), (4000, 0.0), (7000, -0.3)])
+def test_white_balance_is_applied_to_the_camera_channels(kelvin, tint):
+    """With one matrix, colours come out as dcraw and ART make them."""
+    profile = dng_color.single_matrix_profile(CM_D65.reshape(3, 3))
+    white = dng_color.white_xyz(kelvin, tint)
+    camera = np.array([0.31, 0.22, 0.09])  # some warm colour's raw values
+    decoded = profile.decode_matrix @ camera
+    ours = _after_raw2film_adaptation(dng_color.correction(profile, kelvin, tint) @ decoded, white)
+    expected = _dcraw_style(CM_D65.reshape(3, 3), camera, white)
+    np.testing.assert_allclose(ours / ours[1], expected / expected[1], rtol=1e-6)
 
 
 def test_tungsten_uses_the_tungsten_matrix(profile):
-    """Below 2856 K the conversion is the tungsten matrix's, at the decode's brightness."""
-    correction = dng_color.correction(profile, 2700, 0.2)
-    expected = np.linalg.inv(CM_A.reshape(3, 3)) @ np.linalg.inv(profile.decode_matrix)
-    scale = correction[0, 0] / expected[0, 0]
-    np.testing.assert_allclose(correction, expected * scale, rtol=1e-9)
+    """Below 2856 K the conversion is the tungsten matrix's."""
+    white = dng_color.white_xyz(2700, 0.2)
+    camera = np.array([0.35, 0.2, 0.05])
+    decoded = profile.decode_matrix @ camera
+    ours = _after_raw2film_adaptation(dng_color.correction(profile, 2700, 0.2) @ decoded, white)
+    expected = _dcraw_style(CM_A.reshape(3, 3), camera, white)
+    np.testing.assert_allclose(ours / ours[1], expected / expected[1], rtol=1e-6)
 
 
 @pytest.mark.parametrize(("kelvin", "tint"), [(2800, 0.0), (3500, 0.5), (5000, -0.3)])
