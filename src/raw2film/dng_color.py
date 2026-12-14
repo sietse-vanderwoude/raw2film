@@ -130,17 +130,27 @@ class DngProfile:
         return _SRGB_TO_XYZ @ np.linalg.pinv(cam_rgb) @ np.diag(1.0 / sums)
 
     def raw_output_to_xyz(self, multipliers) -> np.ndarray:
-        """LibRaw's raw-colour output (scaled by its daylight ``multipliers``) -> XYZ.
+        """LibRaw's raw-colour output -> XYZ, with the matrix for REFERENCE_KELVIN.
 
-        Scaled like LibRaw's own XYZ output, so the decode only changes which
-        matrix is used, not the brightness.
+        See ``raw_output_to_xyz`` (the module function).
         """
-        cam_rgb, sums = _normalised_camera_rgb(self.xyz_to_camera(REFERENCE_KELVIN))
-        multipliers = np.asarray(multipliers, dtype=np.float64)[:3]
-        if not (np.isfinite(multipliers).all() and (multipliers > 0).all()):
-            multipliers = 1.0 / sums  # what LibRaw derives from the matrix
-        level = np.median(multipliers * sums)  # LibRaw's multipliers are 1 / sums, normalised
-        return _SRGB_TO_XYZ @ np.linalg.pinv(cam_rgb) @ np.diag(level / (multipliers * sums))
+        return raw_output_to_xyz(self.xyz_to_camera(REFERENCE_KELVIN), multipliers)
+
+
+def raw_output_to_xyz(xyz_to_camera, multipliers) -> np.ndarray:
+    """LibRaw's raw-colour output (scaled by the white balance ``multipliers``) -> XYZ.
+
+    The result is what LibRaw's own XYZ output with its daylight multipliers
+    would be (built the way LibRaw builds it from ``xyz_to_camera``), whatever
+    multipliers were applied: dividing them out first undoes that white
+    balance. The overall scale is arbitrary (auto exposure follows).
+    """
+    cam_rgb, sums = _normalised_camera_rgb(np.asarray(xyz_to_camera, dtype=np.float64)[:3])
+    multipliers = np.asarray(multipliers, dtype=np.float64)[:3]
+    if not (np.isfinite(multipliers).all() and (multipliers > 0).all()):
+        multipliers = 1.0 / sums  # what LibRaw derives from the matrix
+    level = np.median(multipliers * sums)  # LibRaw's daylight multipliers are 1 / sums
+    return _SRGB_TO_XYZ @ np.linalg.pinv(cam_rgb) @ np.diag(level / (multipliers * sums))
 
 
 def _normalised_camera_rgb(xyz_to_camera: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
